@@ -118,7 +118,7 @@ paths:
     get:
       tags: [letter-requests]
       summary: 읽어줄 편지 목록 (마감 임박 묶음 + 오래된 순) (L-03)
-      description: 본인 요청·본인이 신고한 요청 제외. closingSoon은 상단 강조용 중복 묶음. 마감 임박 기준 시간은 settings.request_closing_soon_hours(미정).
+      description: 본인 요청·본인이 신고한 요청 제외. closingSoon은 상단 강조용 중복 묶음. 마감 임박 기준 시간은 settings.request_closing_soon_hours(=6h, D-13).
       operationId: getOpenLetterRequests
       parameters:
         - $ref: '#/components/parameters/Cursor'
