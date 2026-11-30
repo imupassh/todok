@@ -1,5 +1,7 @@
 # 서버 실행 및 API 등록
 
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -8,6 +10,12 @@ from app.database import engine
 from app.api import ApiError, error_body
 from app.routers.auth import router as auth_router
 from app.routers.users import router as users_router
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("todok")
 
 app = FastAPI(
     title="토독 API",
@@ -24,7 +32,11 @@ async def handle_api_error(_request: Request, exc: ApiError):
 
 
 @app.exception_handler(Exception)
-async def handle_unexpected_error(_request: Request, _exc: Exception):
+async def handle_unexpected_error(_request: Request, exc: Exception):
+    logger.error(
+        "Unhandled API error",
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
     return JSONResponse(
         status_code=500,
         content={
