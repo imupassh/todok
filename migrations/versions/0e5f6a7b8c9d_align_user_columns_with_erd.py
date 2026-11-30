@@ -19,11 +19,11 @@ def upgrade() -> None:
     op.alter_column(
         "users",
         "kakao_sub",
-        new_column_name="kakao_id",
         existing_type=sa.String(),
         type_=sa.BigInteger(),
         postgresql_using="kakao_sub::bigint",
     )
+    op.alter_column("users", "kakao_sub", new_column_name="kakao_id")
     op.drop_index("ix_users_kakao_sub", table_name="users")
     op.create_index("ix_users_kakao_id", "users", ["kakao_id"], unique=True)
     op.alter_column("users", "joined_at", new_column_name="created_at")
