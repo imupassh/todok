@@ -1,14 +1,63 @@
 # 서버 실행 및 API 등록
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from app.database import engine
+from app.api import ApiError, error_body
+from app.routers.auth import router as auth_router
+from app.routers.users import router as users_router
 
 app = FastAPI(
     title="토독 API",
     description="토독 백엔드 API 문서",
     version="1.0.0"
 )
+app.include_router(auth_router)
+app.include_router(users_router)
+
+
+@app.exception_handler(ApiError)
+async def handle_api_error(_request: Request, exc: ApiError):
+    return JSONResponse(status_code=exc.status_code, content=error_body(exc))
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request: Request, _exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "code": "SERVER_ERROR",
+                "message": "요청을 처리하지 못했습니다.",
+            }
+        },
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation(request: Request, _exc: RequestValidationError):
+    path = request.url.path
+    method = request.method
+    if path in {"/api/v1/auth/kakao", "/api/v1/auth/refresh", "/api/v1/auth/logout"}:
+        error = ApiError(401, "AUTH_EXPIRED", "다시 로그인해 주세요.")
+    elif path == "/api/v1/users/me/consents":
+        error = ApiError(422, "CONSENT_REQUIRED", "필수 약관에 동의해 주세요.")
+    elif path == "/api/v1/nicknames/availability" and method == "GET":
+        return JSONResponse(
+            status_code=200,
+            content={"data": {"available": False, "reason": "BANNED"}},
+        )
+    elif path == "/api/v1/users/me/profile" and method == "PATCH":
+        error = ApiError(409, "NICKNAME_BANNED", "입력한 프로필 정보를 확인해 주세요.")
+    elif path.startswith("/api/v1/policies/") and method == "GET":
+        error = ApiError(404, "CONTENT_UNAVAILABLE", "현재 제공 중인 약관이 없습니다.")
+    else:
+        # No generic invalid-input code exists in the OpenAPI enum. Keep this
+        # handler scoped to contracts that define a matching domain error.
+        return JSONResponse(status_code=422, content={"detail": "요청값을 확인해 주세요."})
+    return JSONResponse(status_code=error.status_code, content=error_body(error))
 
 
 @app.get("/")

@@ -1,5 +1,5 @@
 
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Uuid
 from app.database import Base
 
 
@@ -9,6 +9,9 @@ class RefreshToken(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    token_hash = Column(String(255), unique=True, nullable=False)
+    token_hash = Column(String(64), unique=True, nullable=False)
+    family_id = Column(Uuid(as_uuid=True), nullable=False, index=True)
+    device_id = Column(String(100), nullable=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
     revoked_at = Column(DateTime(timezone=True), nullable=True)

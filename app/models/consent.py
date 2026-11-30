@@ -3,13 +3,26 @@ from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, f
 from app.database import Base
 
 
-# 사용자의 약관 및 개인정보처리방침 동의 내역을 저정한다.
+# 사용자의 약관 동의 내역을 저장한다.
 class Consent(Base):
     __tablename__ = "consents"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    terms_version = Column(String(20), nullable=False)
-    privacy_version = Column(String(20), nullable=False)
-    age_over_14 = Column(Boolean, nullable=False)
+    policy_id = Column(Integer, ForeignKey("policies.id"), nullable=False)
+    agreed = Column(Boolean, nullable=False)
     agreed_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class Policy(Base):
+    __tablename__ = "policies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    type = Column(String(16), nullable=False)
+    version = Column(String(20), nullable=False)
+    title = Column(String(255), nullable=False)
+    content = Column(String, nullable=False)
+    is_required = Column(Boolean, nullable=False, default=True)
+    is_current = Column(Boolean, nullable=False, default=False)
+    effective_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
