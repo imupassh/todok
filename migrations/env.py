@@ -7,7 +7,7 @@ from sqlalchemy import engine_from_config, pool
 from dotenv import load_dotenv
 
 from app.database import Base
-from app.models import User, Consent, RefreshToken
+import app.models  # noqa: F401  (모든 모델을 등록해 Base.metadata를 채운다)
 
 load_dotenv()
 

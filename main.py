@@ -2,13 +2,24 @@
 
 from fastapi import FastAPI
 from sqlalchemy import text
+
 from app.database import engine
+from app.core.errors import register_error_handlers
+from app.routers import letter_requests as letter_requests_router
+from app.routers import admin as admin_router
 
 app = FastAPI(
     title="토독 API",
     description="토독 백엔드 API 문서",
-    version="1.0.0"
+    version="1.0.0",
 )
+
+# 공통 에러 핸들러 (성공 {data} / 실패 {error:{code,message,details}})
+register_error_handlers(app)
+
+# 라우터 등록 (경로 접두사 /api/v1 은 각 라우터에 포함)
+app.include_router(letter_requests_router.router)
+app.include_router(admin_router.router)
 
 
 @app.get("/")
