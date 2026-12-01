@@ -15,3 +15,18 @@ class LetterUploadUrlRequest(BaseModel):
     file_size: Optional[int] = Field(default=None, alias="fileSize")
 
     model_config = {"populate_by_name": True}
+
+
+class LetterCreateRequest(BaseModel):
+    request_id: UUID = Field(alias="requestId")
+    audio_key: str = Field(alias="audioKey")
+    stamp_id: UUID = Field(alias="stampId")
+    duration_sec: int = Field(alias="durationSec")
+
+    model_config = {"populate_by_name": True}
+
+
+class LetterReactionBody(BaseModel):
+    reaction_type: str = Field(alias="reactionType")
+
+    model_config = {"populate_by_name": True}
