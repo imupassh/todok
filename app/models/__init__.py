@@ -19,9 +19,10 @@ from app.models.moderation import (
 )
 from app.models.setting import Setting
 
-# 개발자 1 도메인 테이블(운영자 관리용으로 dev2가 선행 생성, 개발자 1 재사용)
+# 개발자 1 도메인/공용 테이블(dev2가 선행 생성, 개발자 1 재사용)
 from app.models.passage import Passage
 from app.models.policy import Policy
+from app.models.reaction import Reaction
 
 __all__ = [
     "User",
@@ -40,4 +41,5 @@ __all__ = [
     "Setting",
     "Passage",
     "Policy",
+    "Reaction",
 ]

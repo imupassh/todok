@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.models import Letter, LetterRequest, ReviewQueue
-from app.services import notifications, settings as settings_svc
+from app.services import delivery, notifications, settings as settings_svc
 
 
 def _load_pending(db: Session, review_id: int) -> ReviewQueue:
@@ -52,8 +52,10 @@ def approve(db: Session, review_id: int, admin_id: int) -> ReviewQueue:
         letter = db.get(Letter, item.target_id)
         if letter is not None:
             letter.status = "PUBLISHED"
-            # 우체통 insert·도착 푸시는 작업 ④(편지 도착 처리, Day3)에서 수행
-            notifications.enqueue_push(db, letter.sender_id, "LETTER_APPROVED",
+            # 작업 ④ 편지 도착 처리: 우체통 insert·5개 유지·소각 경고·도착 푸시
+            delivery.deliver_letter(db, letter)
+            # 보낸 사람에게 전달 완료 안내(읽음 정보는 주지 않음)
+            notifications.enqueue_push(db, letter.sender_id, "LETTER_DELIVERED",
                                        {"letterId": str(letter.public_id)})
     elif item.target_type == "READING":
         db.execute(
