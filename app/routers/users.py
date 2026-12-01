@@ -42,7 +42,7 @@ class ProfileBody(BaseModel):
 def get_policy(type: PolicyType, db: Session = Depends(get_db)):
     policy = db.query(Policy).filter(Policy.type == type.value, Policy.is_current.is_(True)).first()
     if not policy:
-        raise ApiError(404, "CONTENT_UNAVAILABLE", "현재 제공 중인 약관이 없습니다.")
+        raise ApiError("CONTENT_UNAVAILABLE", "현재 제공 중인 약관이 없습니다.", status=404)
     return success({
         "type": policy.type,
         "version": policy.version,
@@ -61,14 +61,14 @@ def save_consents(
     db: Session = Depends(get_db),
 ):
     if not body.over14:
-        raise ApiError(422, "CONSENT_REQUIRED", "만 14세 이상만 가입할 수 있습니다.")
+        raise ApiError("CONSENT_REQUIRED", "만 14세 이상만 가입할 수 있습니다.", status=422)
     if len({item.type for item in body.consents}) != len(body.consents):
-        raise ApiError(422, "CONSENT_REQUIRED", "약관 종류는 한 번씩만 전달해 주세요.")
+        raise ApiError("CONSENT_REQUIRED", "약관 종류는 한 번씩만 전달해 주세요.", status=422)
     by_type = {item.type.value: item for item in body.consents}
     for required in ("TERMS", "PRIVACY"):
         item = by_type.get(required)
         if item is None or not item.agreed:
-            raise ApiError(422, "CONSENT_REQUIRED", "필수 약관에 동의해 주세요.")
+            raise ApiError("CONSENT_REQUIRED", "필수 약관에 동의해 주세요.", status=422)
     policies = {}
     for item in body.consents:
         policy = db.query(Policy).filter(
@@ -77,7 +77,7 @@ def save_consents(
             Policy.is_current.is_(True),
         ).first()
         if not policy:
-            raise ApiError(422, "CONSENT_REQUIRED", "약관 버전이 변경되었습니다. 최신 약관을 확인해 주세요.")
+            raise ApiError("CONSENT_REQUIRED", "약관 버전이 변경되었습니다. 최신 약관을 확인해 주세요.", status=422)
         policies[item.type.value] = (policy, item.agreed)
     for policy, agreed in policies.values():
         row = db.query(Consent).filter(Consent.user_id == user.id, Consent.policy_id == policy.id).first()
@@ -115,10 +115,10 @@ def update_profile(
     if "nickname" in body.model_fields_set:
         nickname = body.nickname.strip()
         if not nickname or len(nickname) > 10 or nickname_is_banned(db, nickname):
-            raise ApiError(409, "NICKNAME_BANNED", "사용할 수 없는 닉네임입니다.")
+            raise ApiError("NICKNAME_BANNED", "사용할 수 없는 닉네임입니다.", status=409)
         duplicate = db.query(User.id).filter(func.lower(User.nickname) == nickname.lower(), User.id != user.id).first()
         if duplicate:
-            raise ApiError(409, "NICKNAME_DUPLICATE", "이미 사용 중인 닉네임입니다.")
+            raise ApiError("NICKNAME_DUPLICATE", "이미 사용 중인 닉네임입니다.", status=409)
         user.nickname = nickname
         user.profile_completed_at = user.profile_completed_at or datetime.now(timezone.utc)
     if "avatarCode" in body.model_fields_set:

@@ -77,6 +77,10 @@ class AppError(Exception):
         super().__init__(self.message)
 
 
+# Keep a single exception type across app and operator routers.
+ApiError = AppError
+
+
 def _error_body(code: str, message: str, details: Optional[dict[str, Any]]) -> dict[str, Any]:
     err: dict[str, Any] = {"code": code, "message": message}
     if details is not None:

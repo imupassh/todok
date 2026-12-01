@@ -3,11 +3,13 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.api import ApiError, success
 from app.config import get_setting, is_development
 from app.database import get_db
+from app.dependencies import get_current_user
 from app.models.consent import Consent, Policy
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
@@ -25,18 +27,14 @@ class RefreshBody(BaseModel):
     refreshToken: str = Field(min_length=1)
 
 
-class LogoutBody(BaseModel):
-    refreshToken: str = Field(min_length=1)
-
-
 def verify_kakao_access_token(token: str) -> int:
     """Replaceable provider boundary. Development accepts mock:<stable-subject>."""
     if is_development() and get_setting("KAKAO_AUTH_MODE", "mock") == "mock":
         mock_subject = token[5:] if token.startswith("mock:") else ""
         if not mock_subject.isdecimal():
-            raise ApiError(401, "AUTH_EXPIRED", "카카오 인증 토큰이 올바르지 않습니다.")
+            raise ApiError("AUTH_EXPIRED", "카카오 인증 토큰이 올바르지 않습니다.", status=401)
         return int(mock_subject)
-    raise ApiError(503, "SERVER_ERROR", "카카오 인증 연동이 아직 설정되지 않았습니다.")
+    raise ApiError("SERVER_ERROR", "카카오 인증 연동이 아직 설정되지 않았습니다.", status=503)
 
 
 def _issue_refresh(db: Session, user: User, family_id: UUID | None = None) -> str:
@@ -94,19 +92,19 @@ def refresh(body: RefreshBody, db: Session = Depends(get_db)):
     row = db.query(RefreshToken).filter(RefreshToken.token_hash == hash_token(body.refreshToken)).with_for_update().first()
     now = datetime.now(timezone.utc)
     if row is None:
-        raise ApiError(401, "AUTH_EXPIRED", "다시 로그인해 주세요.")
+        raise ApiError("AUTH_EXPIRED", "다시 로그인해 주세요.", status=401)
     if row.revoked_at is not None:
         if row.family_id is not None:
             db.query(RefreshToken).filter(RefreshToken.family_id == row.family_id).update({"revoked_at": now})
         db.commit()
-        raise ApiError(401, "AUTH_EXPIRED", "다시 로그인해 주세요.")
+        raise ApiError("AUTH_EXPIRED", "다시 로그인해 주세요.", status=401)
     if row.expires_at <= now:
         row.revoked_at = now
         db.commit()
-        raise ApiError(401, "AUTH_EXPIRED", "다시 로그인해 주세요.")
+        raise ApiError("AUTH_EXPIRED", "다시 로그인해 주세요.", status=401)
     user = db.query(User).filter(User.id == row.user_id, User.deleted_at.is_(None)).first()
     if user is None:
-        raise ApiError(401, "AUTH_EXPIRED", "다시 로그인해 주세요.")
+        raise ApiError("AUTH_EXPIRED", "다시 로그인해 주세요.", status=401)
     family_id = row.family_id
     row.used_at = now
     row.revoked_at = now
@@ -115,9 +113,14 @@ def refresh(body: RefreshBody, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/logout", status_code=204)
-def logout(body: LogoutBody, db: Session = Depends(get_db)) -> Response:
-    row = db.query(RefreshToken).filter(RefreshToken.token_hash == hash_token(body.refreshToken)).first()
-    if row and row.revoked_at is None:
-        row.revoked_at = datetime.now(timezone.utc)
-        db.commit()
+def logout(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Response:
+    # The contract authenticates logout with Bearer and defines no request body.
+    # JWTs do not identify a refresh-token family, so revoke all of this user's
+    # active refresh sessions.
+    db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+    db.commit()
     return Response(status_code=204)

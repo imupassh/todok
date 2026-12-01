@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from time import monotonic
 from typing import Optional
 
 from sqlalchemy import select
@@ -14,18 +15,22 @@ from app.models import BannedWord
 
 # 요청마다 전체 조회를 피하기 위한 간단한 프로세스 캐시(운영자 갱신 시 invalidate_cache 호출).
 _CACHE: Optional[list[tuple[str, str, bool]]] = None  # (pattern, type, is_regex)
+_CACHE_LOADED_AT = 0.0
+CACHE_TTL_SECONDS = 30
 
 
 def invalidate_cache() -> None:
-    global _CACHE
+    global _CACHE, _CACHE_LOADED_AT
     _CACHE = None
+    _CACHE_LOADED_AT = 0.0
 
 
 def _load(db: Session) -> list[tuple[str, str, bool]]:
-    global _CACHE
-    if _CACHE is None:
+    global _CACHE, _CACHE_LOADED_AT
+    if _CACHE is None or monotonic() - _CACHE_LOADED_AT >= CACHE_TTL_SECONDS:
         rows = db.execute(select(BannedWord)).scalars().all()
         _CACHE = [(r.pattern, r.type, r.is_regex) for r in rows]
+        _CACHE_LOADED_AT = monotonic()
     return _CACHE
 
 

@@ -96,7 +96,8 @@ def create_request(
         .order_by(LetterRequest.id.desc())
         .limit(1)
     ).scalar_one_or_none()
-    if last is not None and last.created_at is not None:
+    # The checklist allows immediate retry after rejection.
+    if last is not None and last.status != "REJECTED" and last.created_at is not None:
         now = datetime.now(timezone.utc)
         retry_at = last.created_at + timedelta(hours=cooldown_h)
         if now < retry_at:

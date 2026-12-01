@@ -1,16 +1,19 @@
-from sqlalchemy import BigInteger, Column, Integer, String, DateTime, Uuid, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, Column, Integer, String, DateTime, Uuid, UniqueConstraint, Index, func, text
 from app.database import Base
 
 
 # 명세서의 users 테이블을 정의한다.
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("public_id", name="uq_users_public_id"),)
+    __table_args__ = (
+        UniqueConstraint("public_id", name="uq_users_public_id"),
+        Index("uq_users_nickname_lower", text("lower(nickname)"), unique=True),
+    )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True, index=True)
     public_id = Column(Uuid(as_uuid=True), nullable=False, server_default=text("gen_random_uuid()"))
     kakao_id = Column(BigInteger, unique=True, nullable=False, index=True)
-    nickname = Column(String(10), unique=True, nullable=True)
+    nickname = Column(String(10), nullable=True)
     avatar_code = Column(String(20), nullable=True)
     profile_completed_at = Column(DateTime(timezone=True), nullable=True)
     over14_confirmed_at = Column(DateTime(timezone=True), nullable=True)

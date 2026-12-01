@@ -5,7 +5,7 @@
 
 - settings 기본값(통합 ERD v1.2)
 - 금지어·피싱 패턴, 편지 요청 예시 문구, 우표
-- 개발/운영자 테스트 계정 (get_current_user 스텁이 Bearer "dev-<id>"로 인증)
+- 개발/운영자 테스트 계정. 로그인은 Mock Kakao 토큰 mock:<kakao_id>를 사용한다.
 멱등: 이미 있으면 건너뛴다.
 """
 
@@ -53,8 +53,8 @@ STAMPS = [
 ]
 
 USERS = [
-    ("dev-user-1", "개발테스터", "USER"),
-    ("dev-operator", "운영자", "OPERATOR"),
+    (900000000001, "개발테스터", "USER"),
+    (900000000002, "운영자", "OPERATOR"),
 ]
 
 
@@ -84,12 +84,12 @@ def run() -> None:
             if exists is None:
                 db.add(Stamp(name=name, image_key=key, sort_order=order, is_active=True))
 
-        for kakao_sub, nickname, role in USERS:
+        for kakao_id, nickname, role in USERS:
             exists = db.execute(
-                select(User).where(User.kakao_sub == kakao_sub)
+                select(User).where(User.kakao_id == kakao_id)
             ).scalar_one_or_none()
             if exists is None:
-                db.add(User(kakao_sub=kakao_sub, nickname=nickname, role=role))
+                db.add(User(kakao_id=kakao_id, nickname=nickname, role=role))
 
         db.commit()
         print("seed 완료")
