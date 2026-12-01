@@ -18,6 +18,8 @@ from app.models.moderation import (
     ReviewQueue,
 )
 from app.models.setting import Setting
+from app.models.reading import Passage, Reading, SttJob
+from app.models.device import NotificationSettings, PushToken, JobQueue
 
 __all__ = [
     "User",
@@ -35,4 +37,10 @@ __all__ = [
     "BannedWord",
     "ReviewQueue",
     "Setting",
+    "Passage",
+    "Reading",
+    "SttJob",
+    "NotificationSettings",
+    "PushToken",
+    "JobQueue",
 ]

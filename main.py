@@ -14,6 +14,7 @@ from app.routers import letter_requests as letter_requests_router
 from app.routers import admin as admin_router
 from app.routers.auth import router as auth_router
 from app.routers.users import router as users_router
+from app.routers.readings import router as readings_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,6 +30,7 @@ app = FastAPI(
 register_error_handlers(app)
 app.include_router(auth_router)
 app.include_router(users_router)
+app.include_router(readings_router)
 app.include_router(letter_requests_router.router)
 app.include_router(admin_router.router)
 
