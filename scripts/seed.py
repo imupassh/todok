@@ -13,8 +13,11 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from datetime import datetime, timezone
+
 from app.database import SessionLocal
-from app.models import BannedWord, RequestExample, Setting, Stamp, User
+from app.models import BannedWord, Passage, Policy, RequestExample, Setting, Stamp, User
+from app.services import passages as passages_svc
 
 SETTINGS = [
     ("daily_upload_limit", "5", "INT", "H-09 하루 낭독 업로드 횟수"),
@@ -28,6 +31,22 @@ SETTINGS = [
     ("expired_request_retention_days", "7", "INT", "L-09 0통 요청 소프트 삭제 보관(D-12)"),
     ("request_closing_soon_hours", "6", "INT", "마감 임박 기준 시간(D-13)"),
     ("sanction_retention_days", "365", "INT", "제재 보존 기간(D-15)"),
+    ("reading_chars_per_sec", "3", "INT", "A-06 낭독 속도(글자/초) — maxRecordSec 자동 계산"),
+    ("passage_min_record_sec", "30", "INT", "A-06 문장 최소 제한 시간(초)"),
+    ("passage_max_record_sec_cap", "300", "INT", "A-06 문장 최대 제한 시간 상한(초)"),
+]
+
+PASSAGES = [
+    ("오늘도 무사히 하루를 보낸 당신에게 작은 응원을 보냅니다.", "명언", "위로"),
+    ("바람이 분다. 살아야겠다.", "시", "짧은"),
+    ("천 리 길도 한 걸음부터 시작된다.", "명언", "격려"),
+]
+
+# 임시 약관 시드 (PM이 실제 약관으로 /admin/policies/{type} 교체)
+POLICIES = [
+    ("TERMS", "v1.0", "서비스 이용약관", "임시 이용약관 본문입니다.", True),
+    ("PRIVACY", "v1.0", "개인정보 처리방침", "임시 개인정보 처리방침 본문입니다.", True),
+    ("MARKETING", "v1.0", "마케팅 정보 수신 동의", "임시 마케팅 동의 본문입니다.", False),
 ]
 
 BANNED_WORDS = [
@@ -90,6 +109,31 @@ def run() -> None:
             ).scalar_one_or_none()
             if exists is None:
                 db.add(User(kakao_sub=kakao_sub, nickname=nickname, role=role))
+
+        # settings가 먼저 들어가야 maxRecordSec 자동 계산이 올바른 값을 쓴다
+        db.flush()
+
+        for ptext, category, mood in PASSAGES:
+            exists = db.execute(
+                select(Passage).where(Passage.text == ptext)
+            ).scalar_one_or_none()
+            if exists is None:
+                db.add(Passage(
+                    text=ptext, category=category, mood=mood,
+                    max_record_sec=passages_svc.compute_max_record_sec(db, ptext),
+                    is_active=True,
+                ))
+
+        for ptype, version, title, content, required in POLICIES:
+            exists = db.execute(
+                select(Policy).where(Policy.type == ptype, Policy.version == version)
+            ).scalar_one_or_none()
+            if exists is None:
+                db.add(Policy(
+                    type=ptype, version=version, title=title, content=content,
+                    is_required=required, is_current=True,
+                    effective_at=datetime.now(timezone.utc),
+                ))
 
         db.commit()
         print("seed 완료")
