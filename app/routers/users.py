@@ -100,7 +100,7 @@ def nickname_availability(
     normalized = nickname.strip()
     if not normalized or len(normalized) > 10:
         return success({"available": False, "reason": "BANNED"})
-    if nickname_is_banned(normalized):
+    if nickname_is_banned(db, normalized):
         return success({"available": False, "reason": "BANNED"})
     exists = db.query(User.id).filter(func.lower(User.nickname) == normalized.lower()).first()
     return success({"available": not bool(exists), "reason": "DUPLICATE" if exists else None})
@@ -114,7 +114,7 @@ def update_profile(
 ):
     if "nickname" in body.model_fields_set:
         nickname = body.nickname.strip()
-        if not nickname or len(nickname) > 10 or nickname_is_banned(nickname):
+        if not nickname or len(nickname) > 10 or nickname_is_banned(db, nickname):
             raise ApiError(409, "NICKNAME_BANNED", "사용할 수 없는 닉네임입니다.")
         duplicate = db.query(User.id).filter(func.lower(User.nickname) == nickname.lower(), User.id != user.id).first()
         if duplicate:

@@ -6,8 +6,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+
 from app.database import engine
 from app.api import ApiError, error_body
+from app.core.errors import register_error_handlers
+from app.routers import letter_requests as letter_requests_router
+from app.routers import admin as admin_router
 from app.routers.auth import router as auth_router
 from app.routers.users import router as users_router
 
@@ -20,10 +24,13 @@ logger = logging.getLogger("todok")
 app = FastAPI(
     title="토독 API",
     description="토독 백엔드 API 문서",
-    version="1.0.0"
+    version="1.0.0",
 )
+register_error_handlers(app)
 app.include_router(auth_router)
 app.include_router(users_router)
+app.include_router(letter_requests_router.router)
+app.include_router(admin_router.router)
 
 
 @app.exception_handler(ApiError)
@@ -70,7 +77,6 @@ async def handle_request_validation(request: Request, _exc: RequestValidationErr
         # handler scoped to contracts that define a matching domain error.
         return JSONResponse(status_code=422, content={"detail": "요청값을 확인해 주세요."})
     return JSONResponse(status_code=error.status_code, content=error_body(error))
-
 
 @app.get("/")
 def read_root():

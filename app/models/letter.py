@@ -1,0 +1,100 @@
+# 편지 도메인 모델 (개발자 2)
+# 통합 ERD v1.2 기준. 공개 식별자는 public_id(UUID, D-2), 내부 FK는 users.id(Integer).
+
+import uuid
+
+from sqlalchemy import (
+    Column, Integer, String, Boolean, DateTime, Text,
+    ForeignKey, UniqueConstraint, func,
+)
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.database import Base
+
+
+class Stamp(Base):
+    __tablename__ = "stamps"
+
+    id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(UUID(as_uuid=True), unique=True, nullable=False, default=uuid.uuid4)
+    name = Column(String(50), nullable=False)
+    image_key = Column(String(255), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    sort_order = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class RequestExample(Base):
+    # 편지 요청 예시 문구 칩 (운영자 A-10 관리 / 앱 ExampleChip 노출)
+    __tablename__ = "request_examples"
+
+    id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(UUID(as_uuid=True), unique=True, nullable=False, default=uuid.uuid4)
+    text = Column(String(100), nullable=False)
+    sort_order = Column(Integer, nullable=False, default=0)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class LetterRequest(Base):
+    __tablename__ = "letter_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(UUID(as_uuid=True), unique=True, nullable=False, default=uuid.uuid4)
+    requester_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    title = Column(String(10), nullable=False)
+    content = Column(String(50), nullable=False)
+    # REVIEWING / PUBLISHED / REJECTED / CLOSING / CLOSED / EXPIRED
+    status = Column(String(16), nullable=False, default="REVIEWING", index=True)
+    letter_count = Column(Integer, nullable=False, default=0)  # 내부용(C-09)
+    reject_reason = Column(String(255), nullable=True)
+    published_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class Letter(Base):
+    __tablename__ = "letters"
+
+    id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(UUID(as_uuid=True), unique=True, nullable=False, default=uuid.uuid4)
+    sender_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    request_id = Column(Integer, ForeignKey("letter_requests.id"), nullable=False, index=True)
+    stamp_id = Column(Integer, ForeignKey("stamps.id"), nullable=False)
+    audio_key = Column(String(255), nullable=False)
+    duration_sec = Column(Integer, nullable=False)
+    stt_text = Column(Text, nullable=True)
+    # REVIEWING / PUBLISHED / REJECTED / WITHDRAWN
+    status = Column(String(16), nullable=False, default="REVIEWING", index=True)
+    submitted_at = Column(DateTime(timezone=True), server_default=func.now())  # L-04 마감 비교
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class Mailbox(Base):
+    __tablename__ = "mailbox"
+
+    id = Column(Integer, primary_key=True, index=True)
+    recipient_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    letter_id = Column(Integer, ForeignKey("letters.id"), nullable=False, unique=True)
+    # UNREAD / READ / BURNED / EXPIRED
+    status = Column(String(12), nullable=False, default="UNREAD")
+    opened_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)  # opened_at + 24h
+    created_at = Column(DateTime(timezone=True), server_default=func.now())  # 도착 시각
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class LetterBookmark(Base):
+    __tablename__ = "letter_bookmarks"
+    __table_args__ = (UniqueConstraint("user_id", "letter_id", name="uq_letter_bookmark"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    letter_id = Column(Integer, ForeignKey("letters.id"), nullable=False)
+    direction = Column(String(8), nullable=False)  # RECEIVED / SENT
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
