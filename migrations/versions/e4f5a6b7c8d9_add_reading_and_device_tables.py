@@ -15,18 +15,24 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "passages",
-        sa.Column("id", sa.BigInteger(), primary_key=True),
-        sa.Column("text", sa.String(500), nullable=False),
-        sa.Column("category", sa.String(20), nullable=False),
-        sa.Column("mood", sa.String(20)),
-        sa.Column("source", sa.String(255), nullable=False),
-        sa.Column("max_record_sec", sa.Integer()),
-        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-    )
-    op.create_index("idx_passages_filter", "passages", ["category", "mood", "is_active"])
+    if "passages" not in sa.inspect(op.get_bind()).get_table_names():
+        op.create_table(
+            "passages",
+            sa.Column("id", sa.BigInteger(), primary_key=True),
+            sa.Column("text", sa.String(500), nullable=False),
+            sa.Column("category", sa.String(20), nullable=False),
+            sa.Column("mood", sa.String(20)),
+            sa.Column("max_record_sec", sa.Integer()),
+            sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        )
+        op.create_index("idx_passages_filter", "passages", ["category", "mood", "is_active"])
+
+    passage_columns = {c["name"]: c for c in sa.inspect(op.get_bind()).get_columns("passages")}
+    if "source" not in passage_columns:
+        op.add_column("passages", sa.Column("source", sa.String(255), nullable=True))
+    if not isinstance(passage_columns["id"]["type"], sa.BigInteger):
+        op.alter_column("passages", "id", existing_type=passage_columns["id"]["type"], type_=sa.BigInteger())
 
     op.create_table(
         "readings",
@@ -121,5 +127,4 @@ def downgrade() -> None:
     op.drop_index("idx_readings_passage", table_name="readings")
     op.drop_index("idx_readings_feed", table_name="readings")
     op.drop_table("readings")
-    op.drop_index("idx_passages_filter", table_name="passages")
-    op.drop_table("passages")
+    # passages is owned by the shared Passage model/migration and is not dropped here.

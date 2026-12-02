@@ -25,21 +25,22 @@ def upgrade() -> None:
     op.alter_column("users", "nickname", type_=sa.String(length=10), existing_type=sa.String(length=20))
     op.create_index("uq_users_nickname_lower", "users", [sa.text("lower(nickname)")], unique=True)
 
-    op.create_table(
-        "policies",
-        sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column("type", sa.String(length=16), nullable=False),
-        sa.Column("version", sa.String(length=20), nullable=False),
-        sa.Column("title", sa.String(length=255), nullable=False),
-        sa.Column("content", sa.Text(), nullable=False),
-        sa.Column("is_required", sa.Boolean(), nullable=False, server_default=sa.true()),
-        sa.Column("is_current", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("effective_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
-        sa.UniqueConstraint("type", "version", name="uq_policies_type_version"),
-        sa.CheckConstraint("type IN ('TERMS','PRIVACY','MARKETING')", name="ck_policies_type"),
-    )
-    op.create_index("uq_policies_current", "policies", ["type"], unique=True, postgresql_where=sa.text("is_current"))
+    if "policies" not in sa.inspect(op.get_bind()).get_table_names():
+        op.create_table(
+            "policies",
+            sa.Column("id", sa.Integer(), primary_key=True),
+            sa.Column("type", sa.String(length=16), nullable=False),
+            sa.Column("version", sa.String(length=20), nullable=False),
+            sa.Column("title", sa.String(length=255), nullable=False),
+            sa.Column("content", sa.Text(), nullable=False),
+            sa.Column("is_required", sa.Boolean(), nullable=False, server_default=sa.true()),
+            sa.Column("is_current", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("effective_at", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
+            sa.UniqueConstraint("type", "version", name="uq_policies_type_version"),
+            sa.CheckConstraint("type IN ('TERMS','PRIVACY','MARKETING')", name="ck_policies_type"),
+        )
+        op.create_index("uq_policies_current", "policies", ["type"], unique=True, postgresql_where=sa.text("is_current"))
 
     # Preserve existing combined consent history before introducing per-policy rows.
     op.rename_table("consents", "consents_legacy")
@@ -75,8 +76,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("consents")
     op.rename_table("consents_legacy", "consents")
-    op.drop_index("uq_policies_current", table_name="policies")
-    op.drop_table("policies")
+    # policies is also created by the shared develop migration; keep it on downgrade.
     op.drop_index("uq_users_nickname_lower", table_name="users")
     op.alter_column("users", "nickname", type_=sa.String(length=20), existing_type=sa.String(length=10))
     op.drop_column("users", "updated_at")

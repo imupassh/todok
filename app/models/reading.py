@@ -8,20 +8,6 @@ from sqlalchemy.dialects.postgresql import UUID
 from app.database import Base
 
 
-class Passage(Base):
-    __tablename__ = "passages"
-    __table_args__ = (Index("idx_passages_filter", "category", "mood", "is_active"),)
-
-    id = Column(BigInteger, primary_key=True)
-    text = Column(String(500), nullable=False)
-    category = Column(String(20), nullable=False)
-    mood = Column(String(20), nullable=True)
-    source = Column(String(255), nullable=False)
-    max_record_sec = Column(Integer, nullable=True)
-    is_active = Column(Boolean, nullable=False, default=True, server_default=text("true"))
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-
 class Reading(Base):
     __tablename__ = "readings"
     __table_args__ = (
@@ -64,7 +50,7 @@ class SttJob(Base):
     attempt_count = Column(Integer, nullable=False, default=0, server_default="0")
     next_run_at = Column(DateTime(timezone=True), nullable=True)
     locked_at = Column(DateTime(timezone=True), nullable=True)
-    rtzr_job_id = Column(String(128), nullable=True)
-    error_code = Column(String(64), nullable=True)
+    rtzr_job_id = Column(String(100), nullable=True)
+    error_code = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     finished_at = Column(DateTime(timezone=True), nullable=True)

@@ -11,7 +11,11 @@ from app.database import engine
 from app.api import ApiError, error_body
 from app.core.errors import register_error_handlers
 from app.routers import letter_requests as letter_requests_router
+from app.routers import letters as letters_router
+from app.routers import moderation as moderation_router
 from app.routers import admin as admin_router
+from app.routers import admin_reviews as admin_reviews_router
+from app.routers import admin_content as admin_content_router
 from app.routers.auth import router as auth_router
 from app.routers.users import router as users_router
 from app.routers.readings import router as readings_router
@@ -32,7 +36,11 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(readings_router)
 app.include_router(letter_requests_router.router)
+app.include_router(letters_router.router)
+app.include_router(moderation_router.router)
 app.include_router(admin_router.router)
+app.include_router(admin_reviews_router.router)
+app.include_router(admin_content_router.router)
 
 
 @app.exception_handler(ApiError)

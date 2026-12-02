@@ -12,11 +12,12 @@ from app.api import ApiError, success
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import NotificationSettings, Passage, PushToken, Reading, User
-from app.services.job_queue import enqueue_fcm
 from app.services.sanctions import check_sanction
 from app.services.stt import register_stt_job
+from app.services import passages as passages_svc, settings as settings_svc, storage
 from app.services.storage import (
-    new_audio_key, presigned_put, validate_audio_key,
+    build_object_key,
+    validate_audio_key,
     validate_upload_metadata, verify_uploaded_audio,
 )
 
@@ -31,8 +32,9 @@ def _setting_int(db: Session, key: str, default: int) -> int:
     return int(row.value) if row else default
 
 
-def _passage_payload(p: Passage, default_max_record_sec: int) -> dict:
-    count = len(p.text)
+def _passage_payload(db: Session, p: Passage) -> dict:
+    count = passages_svc.char_count(p.text)
+    chars_per_sec = max(1, settings_svc.get_int(db, "reading_chars_per_sec", 3))
     return {
         "id": p.id,
         "text": p.text,
@@ -40,15 +42,19 @@ def _passage_payload(p: Passage, default_max_record_sec: int) -> dict:
         "mood": p.mood,
         "source": p.source,
         "charCount": count,
-        "estimatedSec": max(1, ceil(count / 5)),
-        "maxRecordSec": p.max_record_sec or default_max_record_sec,
+        "estimatedSec": max(1, ceil(count / chars_per_sec)),
+        "maxRecordSec": p.max_record_sec or passages_svc.compute_max_record_sec(db, p.text),
     }
 
 
 @router.get("/meta/filters")
 def get_filters(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    categories = db.query(Passage.category).filter(Passage.is_active.is_(True)).distinct().order_by(Passage.category).all()
-    moods = db.query(Passage.mood).filter(Passage.is_active.is_(True), Passage.mood.is_not(None)).distinct().order_by(Passage.mood).all()
+    categories = db.query(Passage.category).filter(
+        Passage.is_active.is_(True), Passage.source.is_not(None)
+    ).distinct().order_by(Passage.category).all()
+    moods = db.query(Passage.mood).filter(
+        Passage.is_active.is_(True), Passage.source.is_not(None), Passage.mood.is_not(None)
+    ).distinct().order_by(Passage.mood).all()
     return success({
         "categories": [{"code": value, "label": _CATEGORY_LABELS.get(value, value)} for (value,) in categories],
         "moods": [{"code": value, "label": _MOOD_LABELS.get(value, value)} for (value,) in moods],
@@ -65,7 +71,7 @@ def list_passages(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Passage).filter(Passage.is_active.is_(True))
+    query = db.query(Passage).filter(Passage.is_active.is_(True), Passage.source.is_not(None))
     if category:
         query = query.filter(Passage.category == category)
     if mood:
@@ -75,9 +81,8 @@ def list_passages(
     rows = query.order_by(Passage.id).limit(limit + 1).all()
     more = len(rows) > limit
     rows = rows[:limit]
-    default_max = _setting_int(db, "reading_duration_sec", 60)
     return success({
-        "items": [_passage_payload(row, default_max) for row in rows],
+        "items": [_passage_payload(db, row) for row in rows],
         "meta": {"nextCursor": rows[-1].id if more and rows else None, "hasNext": more},
     })
 
@@ -96,10 +101,12 @@ def create_reading_upload_url(
     db: Session = Depends(get_db),
 ):
     check_sanction(db, user)
-    passage = db.query(Passage).filter(Passage.id == body.passageId, Passage.is_active.is_(True)).first()
+    passage = db.query(Passage).filter(
+        Passage.id == body.passageId, Passage.is_active.is_(True), Passage.source.is_not(None)
+    ).first()
     if not passage:
         raise ApiError("CONTENT_UNAVAILABLE", "낭독 문장을 찾을 수 없습니다.", status=404)
-    max_duration = passage.max_record_sec or _setting_int(db, "reading_duration_sec", 60)
+    max_duration = passage.max_record_sec or passages_svc.compute_max_record_sec(db, passage.text)
     if body.durationSec > max_duration:
         raise ApiError("RECORDING_TOO_LONG", details={"limitSec": max_duration})
     try:
@@ -117,18 +124,12 @@ def create_reading_upload_url(
         retry = datetime.combine(today + timedelta(days=1), time.min, tzinfo=timezone.utc)
         raise ApiError("UPLOAD_DAILY_LIMIT", details={"retryAt": retry.isoformat()})
 
-    key = new_audio_key("readings", user.id)
+    key = build_object_key("readings", user.id)
     try:
-        url, headers, expires_at = presigned_put(key, body.contentType)
+        signed = storage.presigned_put(key, body.contentType)
     except RuntimeError as exc:
         raise ApiError("SERVER_ERROR", str(exc), status=503) from exc
-    return success({
-        "uploadUrl": url,
-        "audioKey": key,
-        "method": "PUT",
-        "headers": headers,
-        "expiresAt": expires_at.isoformat(),
-    })
+    return success(signed)
 
 
 class ReadingBody(BaseModel):
@@ -147,10 +148,12 @@ def submit_reading(
     db: Session = Depends(get_db),
 ):
     check_sanction(db, user)
-    passage = db.query(Passage).filter(Passage.id == body.passageId, Passage.is_active.is_(True)).first()
+    passage = db.query(Passage).filter(
+        Passage.id == body.passageId, Passage.is_active.is_(True), Passage.source.is_not(None)
+    ).first()
     if not passage:
         raise ApiError("CONTENT_UNAVAILABLE", "낭독 문장을 찾을 수 없습니다.", status=404)
-    max_duration = passage.max_record_sec or _setting_int(db, "reading_duration_sec", 60)
+    max_duration = passage.max_record_sec or passages_svc.compute_max_record_sec(db, passage.text)
     if body.durationSec > max_duration:
         raise ApiError("RECORDING_TOO_LONG", details={"limitSec": max_duration})
     if not validate_audio_key(body.audioKey, "readings", user.id):
@@ -242,9 +245,9 @@ def update_notification_settings(body: NotificationSettingsBody, user: User = De
 
 
 class PushTokenBody(BaseModel):
-    token: str = Field(min_length=1, max_length=512)
+    token: str = Field(min_length=1, max_length=255)
     platform: str = "ANDROID"
-    deviceId: str = Field(min_length=1, max_length=128)
+    deviceId: str = Field(min_length=1, max_length=100)
 
 
 @router.put("/users/me/push-token", status_code=204)

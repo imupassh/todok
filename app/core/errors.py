@@ -1,5 +1,5 @@
 # 공통 에러 코드 · 예외 · 핸들러
-# OpenAPI v0.2 ApiError.code enum(19개) + 운영자 전용 FORBIDDEN = 20개 운영.
+# OpenAPI v0.2 ApiError.code enum(19개) + 운영자 전용(FORBIDDEN·ALREADY_DECIDED·DUPLICATE_VERSION).
 # 실패 응답 형식: { "error": { "code", "message", "details"? } }
 
 from __future__ import annotations
@@ -33,6 +33,9 @@ ERROR_STATUS: dict[str, int] = {
     "CONTENT_UNAVAILABLE": 410,
     "ALREADY_REPORTED": 409,
     "FORBIDDEN": 403,
+    # 운영자 전용 (openapi_admin_moderation v0.1)
+    "ALREADY_DECIDED": 409,
+    "DUPLICATE_VERSION": 409,
 }
 
 # 사용자 노출 기본 문구(MoSCoW 문구표 기준). 라우터에서 message로 덮어쓸 수 있음.
@@ -57,6 +60,8 @@ DEFAULT_MESSAGE: dict[str, str] = {
     "CONTENT_UNAVAILABLE": "더 이상 볼 수 없는 콘텐츠예요",
     "ALREADY_REPORTED": "이미 신고한 대상이에요",
     "FORBIDDEN": "권한이 없어요",
+    "ALREADY_DECIDED": "이미 처리된 항목이에요",
+    "DUPLICATE_VERSION": "이미 있는 버전이에요",
 }
 
 
