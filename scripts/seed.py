@@ -31,6 +31,7 @@ SETTINGS = [
     ("expired_request_retention_days", "7", "INT", "L-09 0통 요청 소프트 삭제 보관(D-12)"),
     ("request_closing_soon_hours", "6", "INT", "마감 임박 기준 시간(D-13)"),
     ("sanction_retention_days", "365", "INT", "제재 보존 기간(D-15)"),
+    ("sanction_block_days", "7", "INT", "A-03 3회 누적 시 올리기 제한 기간(일)"),
     ("reading_chars_per_sec", "3", "INT", "A-06 낭독 속도(글자/초) — maxRecordSec 자동 계산"),
     ("passage_min_record_sec", "30", "INT", "A-06 문장 최소 제한 시간(초)"),
     ("passage_max_record_sec_cap", "300", "INT", "A-06 문장 최대 제한 시간 상한(초)"),

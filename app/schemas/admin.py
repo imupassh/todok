@@ -66,3 +66,8 @@ class PolicyUpsert(BaseModel):
     content: str
     is_required: bool = Field(alias="isRequired")
     effective_at: datetime = Field(alias="effectiveAt")
+
+
+class ReportDecisionBody(BaseModel):
+    decision: str   # NO_ISSUE / ACTIONED
+    memo: Optional[str] = None

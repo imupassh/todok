@@ -23,9 +23,9 @@ from app.models import (
     Letter, LetterBookmark, LetterRequest, Mailbox, Reaction, Stamp, User,
 )
 from app.schemas.letter import (
-    LetterCreateRequest, LetterReactionBody, LetterUploadUrlRequest,
+    LetterBookmarkBody, LetterCreateRequest, LetterReactionBody, LetterUploadUrlRequest,
 )
-from app.services import reference, settings as settings_svc, storage, stt
+from app.services import jobs, reference, settings as settings_svc, storage, stt
 from app.services.sanctions import check_sanction
 
 router = APIRouter(prefix="/api/v1", tags=["letters"])
@@ -373,5 +373,203 @@ def cancel_letter_reaction(
         ).scalar_one_or_none()
         if existing is not None:
             db.delete(existing)
+            db.commit()
+    return Response(status_code=204)
+
+
+# ---------------- Day 4: 보낸 편지 ----------------
+@router.get("/users/me/sent-letters")
+def list_sent_letters(
+    cursor: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    lim = clamp_limit(limit)
+    after = decode_cursor(cursor)
+    stmt = (
+        select(Letter)
+        .where(Letter.sender_id == user.id)
+        .order_by(Letter.id.desc())
+        .limit(lim + 1)
+    )
+    if after is not None:
+        stmt = stmt.where(Letter.id < after)
+    rows = db.execute(stmt).scalars().all()
+    items, next_id = take_page(rows, lim)
+
+    cards = []
+    for letter in items:
+        req = db.get(LetterRequest, letter.request_id)
+        # 상대(수신자=요청 작성자)의 반응 코드 — 읽음 정보는 제공하지 않음
+        recipient_id = req.requester_id if req is not None else None
+        reaction = _my_reaction(db, recipient_id, letter.id) if recipient_id else None
+        cards.append({
+            "id": str(letter.public_id),
+            "requestTitle": req.title if req is not None else "",
+            "status": letter.status,
+            "stampImageUrl": _stamp_url(db, letter.stamp_id),
+            "reaction": reaction,
+            "submittedAt": _iso(letter.submitted_at),
+            "deliveredAt": _iso(letter.delivered_at),
+        })
+    next_cursor = encode_cursor(next_id) if next_id is not None else None
+    return responses.page(cards, next_cursor)
+
+
+@router.delete("/users/me/sent-letters/{letter_id}", status_code=204)
+def delete_sent_letter(
+    letter_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    now = datetime.now(timezone.utc)
+    letter = _letter_by_public(db, letter_id)
+    if letter is None or letter.sender_id != user.id:
+        raise AppError("CONTENT_UNAVAILABLE", "대상을 찾을 수 없어요", status=404)
+
+    letter.status = "WITHDRAWN"
+    # 받은 사람 우체통에서 제거
+    for m in db.execute(
+        select(Mailbox).where(Mailbox.letter_id == letter.id, Mailbox.deleted_at.is_(None))
+    ).scalars().all():
+        m.status = "EXPIRED"
+        m.deleted_at = now
+    # 북마크(받은/보낸)에서 제거
+    for b in db.execute(
+        select(LetterBookmark).where(LetterBookmark.letter_id == letter.id)
+    ).scalars().all():
+        db.delete(b)
+    # 참조 사라짐 → S3 삭제 등록(D-18)
+    jobs.enqueue_s3_delete(db, letter.audio_key)
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---------------- Day 4: 편지 북마크 ----------------
+def _bookmark_item(db: Session, b: LetterBookmark, letter: Letter, req: Optional[LetterRequest]) -> dict:
+    return {
+        "id": str(letter.public_id),
+        "direction": b.direction,
+        "requestTitle": req.title if req is not None else "",
+        "stampImageUrl": _stamp_url(db, letter.stamp_id),
+        "bookmarkedAt": _iso(b.created_at),
+    }
+
+
+@router.get("/users/me/bookmarks")
+def list_bookmarks(
+    cursor: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    lim = clamp_limit(limit)
+    after = decode_cursor(cursor)
+    stmt = (
+        select(LetterBookmark)
+        .where(LetterBookmark.user_id == user.id)
+        .order_by(LetterBookmark.id.desc())
+        .limit(lim + 1)
+    )
+    if after is not None:
+        stmt = stmt.where(LetterBookmark.id < after)
+    rows = db.execute(stmt).scalars().all()
+    items, next_id = take_page(rows, lim)
+
+    cards = []
+    for b in items:
+        letter = db.get(Letter, b.letter_id)
+        if letter is None:
+            continue
+        req = db.get(LetterRequest, letter.request_id)
+        cards.append(_bookmark_item(db, b, letter, req))
+    next_cursor = encode_cursor(next_id) if next_id is not None else None
+    return responses.page(cards, next_cursor)
+
+
+def _bookmark_direction(db: Session, user_id: int, letter: Letter) -> Optional[str]:
+    if letter.sender_id == user_id:
+        return "SENT"
+    m = db.execute(
+        select(Mailbox).where(
+            Mailbox.recipient_id == user_id,
+            Mailbox.letter_id == letter.id,
+            Mailbox.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if m is not None and m.status not in ("BURNED", "EXPIRED"):
+        return "RECEIVED"
+    return None
+
+
+@router.put("/letters/{letter_id}/bookmark")
+def add_bookmark(
+    letter_id: UUID,
+    body: Optional[LetterBookmarkBody] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    letter = _letter_by_public(db, letter_id)
+    if letter is None or letter.status in ("WITHDRAWN", "REJECTED"):
+        raise AppError("CONTENT_UNAVAILABLE", "더 이상 들을 수 없는 편지예요")
+    direction = _bookmark_direction(db, user.id, letter)
+    if direction is None:
+        raise AppError("CONTENT_UNAVAILABLE", "더 이상 들을 수 없는 편지예요")
+    req = db.get(LetterRequest, letter.request_id)
+
+    existing = db.execute(
+        select(LetterBookmark).where(
+            LetterBookmark.user_id == user.id, LetterBookmark.letter_id == letter.id
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return responses.ok(_bookmark_item(db, existing, letter, req))  # 멱등
+
+    max_bm = settings_svc.get_int(db, "letter_bookmark_max", 30)
+    total = db.execute(
+        select(func.count(LetterBookmark.id)).where(LetterBookmark.user_id == user.id)
+    ).scalar_one()
+    if total >= max_bm:
+        oldest = db.execute(
+            select(LetterBookmark)
+            .where(LetterBookmark.user_id == user.id)
+            .order_by(LetterBookmark.created_at.asc(), LetterBookmark.id.asc())
+            .limit(1)
+        ).scalar_one_or_none()
+        replace = bool(body.replace_oldest) if body is not None else False
+        if not replace:
+            o_letter = db.get(Letter, oldest.letter_id) if oldest is not None else None
+            o_req = db.get(LetterRequest, o_letter.request_id) if o_letter is not None else None
+            raise AppError("BOOKMARK_FULL", details={"oldestBookmark": {
+                "id": str(o_letter.public_id) if o_letter is not None else None,
+                "requestTitle": o_req.title if o_req is not None else "",
+                "direction": oldest.direction if oldest is not None else None,
+            }})
+        if oldest is not None:
+            db.delete(oldest)
+
+    bm = LetterBookmark(user_id=user.id, letter_id=letter.id, direction=direction)
+    db.add(bm)
+    db.commit()
+    db.refresh(bm)
+    return responses.ok(_bookmark_item(db, bm, letter, req))
+
+
+@router.delete("/letters/{letter_id}/bookmark", status_code=204)
+def remove_bookmark(
+    letter_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    letter = _letter_by_public(db, letter_id)
+    if letter is not None:
+        bm = db.execute(
+            select(LetterBookmark).where(
+                LetterBookmark.user_id == user.id, LetterBookmark.letter_id == letter.id
+            )
+        ).scalar_one_or_none()
+        if bm is not None:
+            db.delete(bm)
             db.commit()
     return Response(status_code=204)

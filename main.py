@@ -11,6 +11,7 @@ from app.routers import moderation as moderation_router
 from app.routers import admin as admin_router
 from app.routers import admin_reviews as admin_reviews_router
 from app.routers import admin_content as admin_content_router
+from app.routers import admin_reports as admin_reports_router
 
 app = FastAPI(
     title="토독 API",
@@ -28,6 +29,7 @@ app.include_router(moderation_router.router)
 app.include_router(admin_router.router)
 app.include_router(admin_reviews_router.router)
 app.include_router(admin_content_router.router)
+app.include_router(admin_reports_router.router)
 
 
 @app.get("/")

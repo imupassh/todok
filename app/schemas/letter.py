@@ -30,3 +30,9 @@ class LetterReactionBody(BaseModel):
     reaction_type: str = Field(alias="reactionType")
 
     model_config = {"populate_by_name": True}
+
+
+class LetterBookmarkBody(BaseModel):
+    replace_oldest: bool = Field(default=False, alias="replaceOldest")
+
+    model_config = {"populate_by_name": True}
