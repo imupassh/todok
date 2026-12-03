@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.models import Letter, LetterRequest, ReviewQueue
+from app.models import Letter, LetterBookmark, LetterRequest, ReviewQueue
 from app.services import delivery, notifications, settings as settings_svc
 
 
@@ -90,6 +90,10 @@ def reject(db: Session, review_id: int, admin_id: int, reason_code: str,
         letter = db.get(Letter, item.target_id)
         if letter is not None:
             letter.status = "REJECTED"
+            bookmarked = db.query(LetterBookmark.id).filter(LetterBookmark.letter_id == letter.id).first()
+            if bookmarked is None:
+                from app.services.job_queue import enqueue_s3_delete
+                enqueue_s3_delete(db, letter.audio_key)
             notifications.enqueue_push(db, letter.sender_id, "LETTER_REJECTED",
                                        {"letterId": str(letter.public_id), "reasonCode": reason_code})
     elif item.target_type == "READING":

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from typing import Optional
 
 from app.core.errors import AppError
@@ -29,6 +30,21 @@ def decode_cursor(cursor: Optional[str]) -> Optional[int]:
         return int(base64.urlsafe_b64decode(cursor.encode()).decode())
     except Exception:
         raise AppError("SERVER_ERROR", "잘못된 커서예요", status=400)
+
+
+def encode_feed_cursor(internal_id: int, author_id: int) -> str:
+    raw = json.dumps([internal_id, author_id], separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+def decode_feed_cursor(cursor: Optional[str]) -> tuple[Optional[int], Optional[int]]:
+    if not cursor:
+        return None, None
+    try:
+        internal_id, author_id = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+        return int(internal_id), int(author_id)
+    except Exception as exc:
+        raise AppError("SERVER_ERROR", "잘못된 커서예요", status=400) from exc
 
 
 def take_page(rows: list, limit: int):

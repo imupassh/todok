@@ -107,3 +107,26 @@ def verify_uploaded_audio(key: str, content_type: str | None, file_size: int | N
         raise ValueError("uploaded content type differs from request")
     if file_size is not None and actual_size != file_size:
         raise ValueError("uploaded size differs from request")
+
+
+def read_audio(key: str) -> bytes:
+    """Load an uploaded object for batch transcription. Mock objects have no bytes."""
+    if _mock_enabled():
+        return b""
+    result = _client().get_object(Bucket=_bucket(), Key=key)
+    return result["Body"].read()
+
+
+def delete_audio(key: str) -> None:
+    if _mock_enabled():
+        return
+    _client().delete_object(Bucket=_bucket(), Key=key)
+
+
+def list_audio_objects(prefix: str, continuation_token: str | None = None) -> dict:
+    if _mock_enabled():
+        return {"Contents": [], "IsTruncated": False}
+    params = {"Bucket": _bucket(), "Prefix": prefix}
+    if continuation_token:
+        params["ContinuationToken"] = continuation_token
+    return _client().list_objects_v2(**params)

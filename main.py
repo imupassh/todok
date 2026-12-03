@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.database import engine
+from app.services.background import lifespan
 from app.api import ApiError, error_body
 from app.core.errors import register_error_handlers
 from app.routers import letter_requests as letter_requests_router
@@ -30,6 +31,7 @@ app = FastAPI(
     title="토독 API",
     description="토독 백엔드 API 문서",
     version="1.0.0",
+    lifespan=lifespan,
 )
 register_error_handlers(app)
 app.include_router(auth_router)

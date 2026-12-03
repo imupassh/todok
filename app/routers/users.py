@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from enum import Enum
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -11,6 +11,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.consent import Consent, Policy
 from app.models.user import User
+from app.models import Letter, LetterRequest, Reading
 from app.services.moderation import nickname_is_banned
 
 router = APIRouter(prefix="/api/v1", tags=["users"])
@@ -125,15 +126,33 @@ def update_profile(
         user.avatar_code = body.avatarCode
     db.commit()
     db.refresh(user)
-    return success(_me_payload(user))
+    return success(_me_payload(db, user))
 
 
-def _me_payload(user: User) -> dict:
+def _me_payload(db: Session, user: User) -> dict:
     now = datetime.now(timezone.utc)
     created_at = user.created_at or now
     if created_at.tzinfo is None:
         created_at = created_at.replace(tzinfo=timezone.utc)
     joined_days = max(1, (now.date() - created_at.date()).days + 1)
+    today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
+    upload_count = db.query(func.count(Reading.id)).filter(
+        Reading.user_id == user.id, Reading.created_at >= today_start, Reading.deleted_at.is_(None)
+    ).scalar() or 0
+    letter_count = db.query(func.count(Letter.id)).filter(
+        Letter.sender_id == user.id, Letter.submitted_at >= today_start
+    ).scalar() or 0
+    last_request = db.query(LetterRequest).filter(LetterRequest.requester_id == user.id).order_by(
+        LetterRequest.id.desc()
+    ).first()
+    next_request_at = None
+    if last_request and last_request.status != "REJECTED" and last_request.created_at:
+        from app.services.settings import get_int
+        next_request_at = last_request.created_at + timedelta(
+            hours=get_int(db, "request_cooldown_hours", 24)
+        )
+        if next_request_at <= now:
+            next_request_at = None
     return {
         "id": str(user.public_id),
         "nickname": user.nickname,
@@ -141,13 +160,25 @@ def _me_payload(user: User) -> dict:
         "joinedDays": joined_days,
         "profileCompleted": user.profile_completed_at is not None,
         "sanctionedUntil": user.upload_blocked_until.isoformat() if user.upload_blocked_until else None,
-        # Domain tables are being added on the next implementation days; on Day 1 there are no used items.
-        "remainingUploads": 5,
-        "remainingLetters": 10,
-        "nextRequestAvailableAt": None,
+        "remainingUploads": max(0, 5 - upload_count),
+        "remainingLetters": max(0, 10 - letter_count),
+        "nextRequestAvailableAt": next_request_at.isoformat() if next_request_at else None,
     }
 
 
 @router.get("/users/me")
-def get_me(user: User = Depends(get_current_user)):
-    return success(_me_payload(user))
+def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return success(_me_payload(db, user))
+
+
+@router.delete("/users/me", status_code=202)
+def request_withdrawal(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    from app.services.job_queue import enqueue_job
+
+    user.deleted_at = datetime.now(timezone.utc)
+    enqueue_job(db, "KAKAO_UNLINK", {"userId": user.id, "kakaoId": user.kakao_id})
+    db.commit()
+    return Response(status_code=202)

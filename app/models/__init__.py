@@ -16,10 +16,11 @@ from app.models.letter import (
 )
 from app.models.moderation import Report, Sanction, BannedWord, ReviewQueue
 from app.models.setting import Setting
+from app.models.withdrawn_user import WithdrawnUser
 
 __all__ = [
     "User", "Consent", "Policy", "RefreshToken", "Passage", "Reaction",
     "Reading", "SttJob", "NotificationSettings", "PushToken", "JobQueue",
     "Stamp", "RequestExample", "LetterRequest", "Letter", "Mailbox",
-    "LetterBookmark", "Report", "Sanction", "BannedWord", "ReviewQueue", "Setting",
+    "LetterBookmark", "Report", "Sanction", "BannedWord", "ReviewQueue", "Setting", "WithdrawnUser",
 ]
