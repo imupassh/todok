@@ -13,14 +13,17 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.models import Letter, Report, Sanction
-from app.services import jobs, sanctions
+from app.models import Letter, LetterRequest, Report, Sanction
+from app.services import jobs, notifications, sanctions
 
 
 def _owner_of_target(db: Session, target_type: str, target_id: int) -> Optional[int]:
     if target_type == "LETTER":
         letter = db.get(Letter, target_id)
         return letter.sender_id if letter is not None else None
+    if target_type == "REQUEST":
+        lr = db.get(LetterRequest, target_id)
+        return lr.requester_id if lr is not None else None
     if target_type == "READING":
         row = db.execute(
             text("SELECT user_id FROM readings WHERE id = :id"), {"id": target_id}
@@ -42,6 +45,12 @@ def _take_down_target(db: Session, target_type: str, target_id: int) -> None:
             )
             db.execute(text("DELETE FROM letter_bookmarks WHERE letter_id=:id"), {"id": target_id})
             jobs.enqueue_s3_delete(db, letter.audio_key)
+    elif target_type == "REQUEST":
+        # B-12 편지 요청 내림: 공개 목록에서 제거(소프트 삭제)
+        lr = db.get(LetterRequest, target_id)
+        if lr is not None:
+            lr.status = "REJECTED"
+            lr.deleted_at = datetime.now(timezone.utc)
     elif target_type == "READING":
         db.execute(
             text("UPDATE readings SET status='WITHDRAWN', is_hidden=true WHERE id=:id"),
@@ -70,6 +79,8 @@ def decide_report(
         owner = _owner_of_target(db, report.target_type, report.target_id)
         if owner is not None:
             sanction = sanctions.apply_sanction(db, owner, report.id, report.reason_code, admin_id)
+            # 제재 안내 알림(공지 분류) — 평가 숫자 없이
+            notifications.enqueue_push(db, owner, "SANCTION", {"level": sanction.level})
         # 같은 대상의 다른 대기 신고도 함께 종결
         siblings = db.execute(
             select(Report).where(

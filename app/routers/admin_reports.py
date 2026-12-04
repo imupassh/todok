@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select, text
@@ -32,12 +33,16 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.isoformat() if dt else None
 
 
-def _sanction_dict(s: Sanction) -> dict:
+def _sanction_dict(db: Session, s: Sanction) -> dict:
+    report_uuid = None
+    if s.report_id is not None:
+        rep = db.get(Report, s.report_id)
+        report_uuid = str(rep.public_id) if rep is not None else None
     return {
         "id": s.id,
         "level": s.level,
         "reason": s.reason,
-        "reportId": s.report_id,
+        "reportId": report_uuid,   # B-12 UUID 통일
         "startsAt": _iso(s.starts_at),
         "endsAt": _iso(s.ends_at),
         "createdAt": _iso(s.created_at),
@@ -58,6 +63,11 @@ def _report_queue_item(db: Session, r: Report) -> dict:
             stt_text = letter.stt_text
             req = db.get(LetterRequest, letter.request_id)
             source_text = req.content if req is not None else None
+    elif r.target_type == "REQUEST":
+        lr = db.get(LetterRequest, r.target_id)
+        if lr is not None:
+            target_uuid = str(lr.public_id)
+            source_text = f"{lr.title} / {lr.content}"
     elif r.target_type == "READING":
         row = db.execute(
             text("SELECT public_id, audio_key, stt_text, passage_id FROM readings WHERE id=:id"),
@@ -80,10 +90,11 @@ def _report_queue_item(db: Session, r: Report) -> dict:
     ).scalar_one()
 
     return {
-        "id": r.id,
+        "id": str(r.public_id),
         "targetType": r.target_type,
         "targetId": target_uuid,
         "reasonCode": r.reason_code,
+        "detail": r.detail,
         "severity": _SEVERITY.get(r.reason_code, 1),
         "reportCount": report_count,
         "audioUrl": audio_url,
@@ -127,18 +138,23 @@ def get_reports(
 
 @router.post("/reports/{report_id}/decision")
 def decide_report(
-    report_id: int,
+    report_id: UUID,
     body: ReportDecisionBody,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
     if body.decision not in ("NO_ISSUE", "ACTIONED"):
         raise AppError("SERVER_ERROR", "decision은 NO_ISSUE/ACTIONED예요", status=400)
-    report, sanction = reports_svc.decide_report(db, report_id, admin.id, body.decision, body.memo)
+    target = db.execute(
+        select(Report).where(Report.public_id == report_id)
+    ).scalar_one_or_none()
+    if target is None:
+        raise AppError("CONTENT_UNAVAILABLE", "신고를 찾을 수 없어요")
+    report, sanction = reports_svc.decide_report(db, target.id, admin.id, body.decision, body.memo)
     return responses.ok({
-        "reportId": report.id,
+        "reportId": str(report.public_id),
         "resolution": report.resolution,
-        "sanction": _sanction_dict(sanction) if sanction is not None else None,
+        "sanction": _sanction_dict(db, sanction) if sanction is not None else None,
     })
 
 
@@ -162,5 +178,5 @@ def get_user_sanctions(
     return responses.ok({
         "userId": user_id,
         "activeBlockUntil": _iso(active_until),
-        "items": [_sanction_dict(s) for s in rows],
+        "items": [_sanction_dict(db, s) for s in rows],
     })

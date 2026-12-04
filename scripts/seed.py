@@ -25,6 +25,7 @@ SETTINGS = [
     ("request_cooldown_hours", "24", "INT", "L-02 편지 요청 쿨다운"),
     ("letter_duration_sec", "30", "INT", "편지 녹음 최대 길이(초)"),
     ("unread_letter_max", "5", "INT", "L-07 안 읽은 편지 최대 수"),
+    ("letter_reply_max", "3", "INT", "E-1 편지 요청당 답장 정원"),
     ("letter_bookmark_max", "30", "INT", "L-10 편지 북마크 최대 수"),
     ("opened_letter_ttl_hours", "24", "INT", "L-06 열람 편지 소멸 시간"),
     ("request_publish_ttl_hours", "24", "INT", "요청 게시 유지 시간"),

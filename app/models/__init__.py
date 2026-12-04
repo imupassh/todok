@@ -17,6 +17,7 @@ from app.models.moderation import (
     BannedWord,
     ReviewQueue,
 )
+from app.models.notification import Notification
 from app.models.setting import Setting
 
 # 개발자 1 도메인/공용 테이블(dev2가 선행 생성, 개발자 1 재사용)
@@ -38,6 +39,7 @@ __all__ = [
     "Sanction",
     "BannedWord",
     "ReviewQueue",
+    "Notification",
     "Setting",
     "Passage",
     "Policy",

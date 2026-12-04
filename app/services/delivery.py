@@ -42,11 +42,19 @@ def deliver_letter(db: Session, letter: Letter) -> None:
     letter.delivered_at = now
     req.letter_count = (req.letter_count or 0) + 1
 
+    # E-1 답장 정원(기본 3명) 충족 → COMPLETED 전이(24시간 마감 자동작업 ⑥에서 제외)
+    reply_max = settings_svc.get_int(db, "letter_reply_max", 3)
+    if req.letter_count >= reply_max and req.status != "COMPLETED":
+        req.status = "COMPLETED"
+        req.completed_at = now
+        notifications.enqueue_push(db, recipient_id, "REQUEST_COMPLETED",
+                                   {"requestId": str(req.public_id)})
+
     unread_now = unread_before + 1
 
-    # D-17: 안 읽은 수가 (max-1)→max 로 전이할 때만 소각 경고 1회
+    # D-17: 안 읽은 수가 (max-1)→max 로 전이할 때만 소각 경고 1회(푸시만)
     if unread_before == unread_max - 1 and unread_now == unread_max:
-        notifications.enqueue_push(db, recipient_id, "BURN_WARNING", {"unread": unread_now})
+        notifications.enqueue_push(db, recipient_id, "MAILBOX_FULL_WARNING", {"unread": unread_now})
 
     # 초과분(6번째 이상) → 가장 오래된 안 읽은 편지부터 소각해 max 유지
     if unread_now > unread_max:
@@ -64,5 +72,5 @@ def deliver_letter(db: Session, letter: Letter) -> None:
         for m in oldest:
             m.status = "BURNED"
 
-    # 도착 푸시
-    notifications.enqueue_push(db, recipient_id, "LETTER_ARRIVED", {"letterId": str(letter.public_id)})
+    # 도착 알림(요청자에게): 내 요청에 답장 도착
+    notifications.enqueue_push(db, recipient_id, "REPLY_ARRIVED", {"letterId": str(letter.public_id)})

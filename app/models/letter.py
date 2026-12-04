@@ -45,12 +45,15 @@ class LetterRequest(Base):
     requester_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     title = Column(String(10), nullable=False)
     content = Column(String(50), nullable=False)
-    # REVIEWING / PUBLISHED / REJECTED / CLOSING / CLOSED / EXPIRED
+    # REVIEWING / PUBLISHED / REJECTED / CLOSING / CLOSED / EXPIRED / COMPLETED(B-5)
     status = Column(String(16), nullable=False, default="REVIEWING", index=True)
-    letter_count = Column(Integer, nullable=False, default=0)  # 내부용(C-09)
+    letter_count = Column(Integer, nullable=False, default=0)  # 전달 완료 답장 수(B-4 replyCount)
     reject_reason = Column(String(255), nullable=True)
     published_at = Column(DateTime(timezone=True), nullable=True)
     expires_at = Column(DateTime(timezone=True), nullable=True)
+    # E-1 답장 정원(3명) 충족 시각 + 완료 팝업 확인 여부(C-4)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    completion_acknowledged = Column(Boolean, nullable=False, default=False)
     deleted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -69,8 +72,11 @@ class Letter(Base):
     stt_text = Column(Text, nullable=True)
     # REVIEWING / PUBLISHED / REJECTED / WITHDRAWN
     status = Column(String(16), nullable=False, default="REVIEWING", index=True)
+    reject_reason_code = Column(String(32), nullable=True)  # B-9 반려 사유 코드(발신자 노출)
     submitted_at = Column(DateTime(timezone=True), server_default=func.now())  # L-04 마감 비교
     delivered_at = Column(DateTime(timezone=True), nullable=True)
+    # E-2 보낸 편지 30개 보관: 넘친 오래된 편지는 발신자 목록에서 내림(soft)
+    sender_pruned_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

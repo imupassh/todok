@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from app.core import responses
 from app.core.pagination import clamp_limit, decode_cursor, encode_cursor, take_page
 from app.core.security import get_current_user
 from app.database import get_db
-from app.models import LetterRequest, RequestExample, User
+from app.models import Letter, LetterRequest, Report, RequestExample, User
 from app.schemas.letter_request import LetterRequestCheckBody, LetterRequestCreateBody
 from app.services import moderation, review_queue, settings as settings_svc
 from app.services.sanctions import check_sanction
@@ -36,6 +36,9 @@ def _my_request(lr: LetterRequest) -> dict:
         "title": lr.title,
         "content": lr.content,
         "status": lr.status,
+        "replyCount": lr.letter_count or 0,                        # B-4
+        "completedAt": _iso(lr.completed_at),                      # B-4
+        "completionAcknowledged": bool(lr.completion_acknowledged),  # B-4
         "publishedAt": _iso(lr.published_at),
         "expiresAt": _iso(lr.expires_at),
         "rejectReason": lr.reject_reason,
@@ -43,13 +46,17 @@ def _my_request(lr: LetterRequest) -> dict:
     }
 
 
-def _open_card(lr: LetterRequest, closing_soon: bool) -> dict:
+def _open_card(db: Session, lr: LetterRequest, closing_soon: bool) -> dict:
+    requester = db.get(User, lr.requester_id)
     return {
         "id": str(lr.public_id),
         "title": lr.title,
         "content": lr.content,
         "expiresAt": _iso(lr.expires_at),
         "closingSoon": closing_soon,
+        "replyCount": lr.letter_count or 0,                              # B-6
+        "publishedAt": _iso(lr.published_at),                            # B-6
+        "requesterNickname": requester.nickname if requester is not None else None,  # B-6
     }
 
 
@@ -132,6 +139,14 @@ def list_open_requests(
     closing_h = settings_svc.get_int(db, "request_closing_soon_hours", 6)
     closing_threshold = now + timedelta(hours=closing_h)
 
+    # D-3 제외 대상
+    #  - 내가 이미 답장한 요청(letters.sender_id = me)
+    #  - 내가 신고한 요청(reports target_type=REQUEST)
+    #  - 본인 요청 / COMPLETED(정원 참, status!=PUBLISHED로 자연 제외)
+    answered = select(Letter.request_id).where(Letter.sender_id == user.id)
+    reported = select(Report.target_id).where(
+        Report.reporter_id == user.id, Report.target_type == "REQUEST"
+    )
     base = (
         select(LetterRequest)
         .where(
@@ -140,6 +155,8 @@ def list_open_requests(
             LetterRequest.expires_at.isnot(None),
             LetterRequest.expires_at > now,
             LetterRequest.requester_id != user.id,  # 본인 요청 제외
+            LetterRequest.id.notin_(answered),       # 이미 답장한 요청 제외(D-3)
+            LetterRequest.id.notin_(reported),       # 내가 신고한 요청 제외(D-3)
         )
     )
 
@@ -149,7 +166,7 @@ def list_open_requests(
         .order_by(LetterRequest.expires_at.asc())
         .limit(lim)
     ).scalars().all()
-    closing_soon_cards = [_open_card(lr, True) for lr in closing_rows]
+    closing_soon_cards = [_open_card(db, lr, True) for lr in closing_rows]
 
     # 전체 목록: 요청된 지 오래된 순(created_at·id asc), 커서 keyset
     after = decode_cursor(cursor)
@@ -159,7 +176,7 @@ def list_open_requests(
     rows = db.execute(stmt).scalars().all()
     items, next_id = take_page(rows, lim)
     item_cards = [
-        _open_card(lr, lr.expires_at is not None and lr.expires_at <= closing_threshold)
+        _open_card(db, lr, lr.expires_at is not None and lr.expires_at <= closing_threshold)
         for lr in items
     ]
     next_cursor = encode_cursor(next_id) if next_id is not None else None
@@ -187,7 +204,7 @@ def get_request(
         raise AppError("REQUEST_CLOSED")
     closing_h = settings_svc.get_int(db, "request_closing_soon_hours", 6)
     closing = lr.expires_at <= now + timedelta(hours=closing_h)
-    return responses.ok(_open_card(lr, closing))
+    return responses.ok(_open_card(db, lr, closing))
 
 
 @router.get("/users/me/letter-requests")
@@ -211,3 +228,21 @@ def my_requests(
     items, next_id = take_page(rows, lim)
     next_cursor = encode_cursor(next_id) if next_id is not None else None
     return responses.page([_my_request(lr) for lr in items], next_cursor)
+
+
+@router.post("/users/me/letter-requests/{request_id}/completion-ack", status_code=204)
+def acknowledge_completion(
+    request_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # C-4: 요청자가 "답장이 다 왔어요" 완료 팝업을 확인했다고 기록
+    lr = db.execute(
+        select(LetterRequest).where(LetterRequest.public_id == request_id)
+    ).scalar_one_or_none()
+    if lr is None or lr.requester_id != user.id:
+        raise AppError("CONTENT_UNAVAILABLE", "대상을 찾을 수 없어요", status=404)
+    if not lr.completion_acknowledged:
+        lr.completion_acknowledged = True
+        db.commit()
+    return Response(status_code=204)
