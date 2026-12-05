@@ -5,22 +5,34 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
 from app.database import SessionLocal
 from app.services.job_worker import run_daily_s3_cleanup, run_job_once
 from app.services.stt_worker import run_stt_once
+from app.tasks.letter_expiry import expire_opened_letters
+from app.tasks.request_closing import close_expired_requests, purge_expired_requests
 
 logger = logging.getLogger(__name__)
+_last_letter_maintenance = 0.0
 
 
 def _tick() -> None:
+    global _last_letter_maintenance
     db = SessionLocal()
     try:
         run_stt_once(db)
         for _ in range(20):
             if not run_job_once(db):
                 break
+        maintenance_interval = max(60, int(os.getenv("LETTER_TASK_INTERVAL_SECONDS", "300")))
+        now = time.monotonic()
+        if now - _last_letter_maintenance >= maintenance_interval:
+            expire_opened_letters(db)
+            close_expired_requests(db)
+            purge_expired_requests(db)
+            _last_letter_maintenance = now
         run_daily_s3_cleanup(db)
     finally:
         db.close()

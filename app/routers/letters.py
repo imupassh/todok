@@ -20,19 +20,20 @@ from app.core.pagination import clamp_limit, decode_cursor, encode_cursor, take_
 from app.core.security import get_current_user
 from app.database import get_db
 from app.models import (
-    Letter, LetterBookmark, LetterRequest, Mailbox, Reaction, Stamp, User,
+    Letter, LetterBookmark, LetterRequest, Mailbox, Reaction, Report, Stamp, User,
 )
 from app.schemas.letter import (
-    LetterCreateRequest, LetterReactionBody, LetterUploadUrlRequest,
+    LetterBookmarkBody, LetterCreateRequest, LetterReactionBody, LetterUploadUrlRequest,
 )
-from app.services import reference, settings as settings_svc, storage, stt
+from app.services import jobs, notifications, reference, settings as settings_svc, storage, stt
 from app.services.sanctions import check_sanction
 from app.services.storage import validate_audio_key, validate_upload_metadata
 
 router = APIRouter(prefix="/api/v1", tags=["letters"])
 
-_IMAGE_TTL = 3600
+_IMAGE_TTL = 86400  # D-16: 우표 서명 주소 유효시간 24시간(앱을 오래 켜둬도 안 깨지게)
 _STREAM_BUFFER_SEC = 300  # 음성 길이 + 5분
+_SENT_KEEP = 30           # E-2 보낸 편지 보관 개수
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -44,6 +45,13 @@ def _stamp_url(db: Session, stamp_id: int) -> Optional[str]:
     return storage.presigned_get(s.image_key, _IMAGE_TTL) if s is not None else None
 
 
+def _nickname(db: Session, user_id: Optional[int]) -> Optional[str]:
+    if user_id is None:
+        return None
+    u = db.get(User, user_id)
+    return u.nickname if u is not None else None
+
+
 def _my_reaction(db: Session, user_id: int, letter_id: int) -> Optional[str]:
     r = db.execute(
         select(Reaction).where(
@@ -53,6 +61,19 @@ def _my_reaction(db: Session, user_id: int, letter_id: int) -> Optional[str]:
         )
     ).scalar_one_or_none()
     return r.reaction_type if r is not None else None
+
+
+def _reaction_row(db: Session, user_id: Optional[int], letter_id: int) -> Optional[Reaction]:
+    """대상 사용자가 편지에 보낸 반응 행(코드 + 받은 시각)."""
+    if user_id is None:
+        return None
+    return db.execute(
+        select(Reaction).where(
+            Reaction.user_id == user_id,
+            Reaction.target_type == "LETTER",
+            Reaction.target_id == letter_id,
+        )
+    ).scalar_one_or_none()
 
 
 def _stream_ttl(letter: Letter) -> int:
@@ -128,16 +149,44 @@ def create_letter_upload_url(
 
 
 # ---------------- Day 3: 편지 제출 ----------------
-def _sent_letter(db: Session, letter: Letter, request_title: str) -> dict:
+def _sent_letter(db: Session, letter: Letter, req: Optional[LetterRequest]) -> dict:
+    # D-15: 보낸 편지의 반응 = 받은 사람(요청 작성자)이 보낸 응원. 읽음 정보는 제공하지 않음.
+    recipient_id = req.requester_id if req is not None else None
+    reaction_row = _reaction_row(db, recipient_id, letter.id)
+    bookmarked = db.execute(
+        select(LetterBookmark.id).where(
+            LetterBookmark.user_id == letter.sender_id,
+            LetterBookmark.letter_id == letter.id,
+            LetterBookmark.direction == "SENT",
+        )
+    ).first() is not None
     return {
         "id": str(letter.public_id),
-        "requestTitle": request_title,
+        "requestTitle": req.title if req is not None else "",
         "status": letter.status,
         "stampImageUrl": _stamp_url(db, letter.stamp_id),
-        "reaction": _my_reaction(db, letter.sender_id, letter.id),  # 상대 반응(제출 직후 None)
+        "reaction": reaction_row.reaction_type if reaction_row is not None else None,  # B-9
+        "reactedAt": _iso(reaction_row.created_at) if reaction_row is not None else None,  # B-9
+        "rejectReasonCode": letter.reject_reason_code,  # B-9 (status=REJECTED일 때)
+        "bookmarked": bookmarked,                       # B-9
         "submittedAt": _iso(letter.submitted_at),
         "deliveredAt": _iso(letter.delivered_at),
     }
+
+
+def _prune_sent_letters(db: Session, sender_id: int) -> None:
+    """E-2: 발신자 보낸 편지는 최근 30개만 목록 보관. 초과분은 오래된 것부터 내림(soft).
+    북마크(SENT)한 편지는 삭제하지 않고 목록에서만 내려 북마크로 남긴다."""
+    active = db.execute(
+        select(Letter)
+        .where(Letter.sender_id == sender_id, Letter.sender_pruned_at.is_(None))
+        .order_by(Letter.id.desc())
+    ).scalars().all()
+    if len(active) <= _SENT_KEEP:
+        return
+    now = datetime.now(timezone.utc)
+    for letter in active[_SENT_KEEP:]:
+        letter.sender_pruned_at = now
 
 
 @router.post("/letters", status_code=201)
@@ -148,10 +197,16 @@ def create_letter(
 ):
     now = datetime.now(timezone.utc)
 
+    # D-4 제출 시점 재확인 ③ 제재 (업로드 주소 발급 때와 두 번 확인)
+    check_sanction(db, user)
+
+    # 요청 행을 잠가 동시 제출에도 정원이 넘지 않게 한다(E-1)
     lr = db.execute(
-        select(LetterRequest).where(LetterRequest.public_id == body.request_id)
+        select(LetterRequest)
+        .where(LetterRequest.public_id == body.request_id)
+        .with_for_update()
     ).scalar_one_or_none()
-    # D-11: 제출 시각 ≤ 마감 시각이면 마감(CLOSING) 후 승인돼도 전달
+    # D-11: 제출 시각 ≤ 마감 시각이면 마감(CLOSING) 후 승인돼도 전달. COMPLETED/EXPIRED는 마감.
     open_ok = (
         lr is not None
         and lr.status in ("PUBLISHED", "CLOSING")
@@ -161,6 +216,29 @@ def create_letter(
     )
     if not open_ok:
         raise AppError("REQUEST_CLOSED")
+
+    # D-4 제출 시점 재확인 ① 답장 정원(전달 완료 + 검수 대기 < 정원)
+    reply_max = settings_svc.get_int(db, "letter_reply_max", 3)
+    reviewing = db.execute(
+        select(func.count(Letter.id)).where(
+            Letter.request_id == lr.id, Letter.status == "REVIEWING"
+        )
+    ).scalar_one()
+    if (lr.letter_count or 0) + reviewing >= reply_max:
+        raise AppError("REQUEST_CLOSED", "이미 답장이 다 모인 요청이에요")
+
+    # D-4 제출 시점 재확인 ② 하루 편지 보내기 한도
+    daily_limit = settings_svc.get_int(db, "daily_letter_limit", 10)
+    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    sent_today = db.execute(
+        select(func.count(Letter.id)).where(
+            Letter.sender_id == user.id,
+            Letter.created_at >= start_of_day,
+        )
+    ).scalar_one()
+    if sent_today >= daily_limit:
+        retry_at = start_of_day + timedelta(days=1)
+        raise AppError("LETTER_DAILY_LIMIT", details={"retryAt": retry_at.isoformat()})
 
     stamp = db.execute(
         select(Stamp).where(Stamp.public_id == body.stamp_id, Stamp.is_active.is_(True))
@@ -190,9 +268,11 @@ def create_letter(
     db.flush()
     # 음성 검수: STT 등록(개발자 1 STT Worker가 완료 후 검수 큐 VOICE 등록)
     stt.enqueue(db, "LETTER", letter.id)
+    # E-2 보낸 편지 30개 보관 유지
+    _prune_sent_letters(db, user.id)
     db.commit()
     db.refresh(letter)
-    return responses.ok(_sent_letter(db, letter, lr.title))
+    return responses.ok(_sent_letter(db, letter, lr))
 
 
 # ---------------- Day 3: 우체통 ----------------
@@ -207,9 +287,11 @@ def _mailbox_item(db: Session, m: Mailbox, letter: Letter, request_title: str) -
     return {
         "id": str(letter.public_id),
         "requestTitle": request_title,
+        "senderNickname": _nickname(db, letter.sender_id),  # B-7
         "stampImageUrl": _stamp_url(db, letter.stamp_id),
         "isRead": m.status == "READ",
         "receivedAt": _iso(m.created_at),
+        "openedAt": _iso(m.opened_at),                       # B-7
         "expiresAt": _iso(m.expires_at),
         "bookmarked": bookmarked,
         "reaction": _my_reaction(db, m.recipient_id, letter.id),
@@ -224,11 +306,16 @@ def get_mailbox(
     user: User = Depends(get_current_user),
 ):
     lim = clamp_limit(limit)
+    # 내가 신고한 편지는 우체통에서 즉시 숨김(신고자에게만, D-13 정신)
+    reported = select(Report.target_id).where(
+        Report.reporter_id == user.id, Report.target_type == "LETTER"
+    )
     unread_count = db.execute(
         select(func.count(Mailbox.id)).where(
             Mailbox.recipient_id == user.id,
             Mailbox.status == "UNREAD",
             Mailbox.deleted_at.is_(None),
+            Mailbox.letter_id.notin_(reported),
         )
     ).scalar_one()
 
@@ -239,6 +326,7 @@ def get_mailbox(
             Mailbox.recipient_id == user.id,
             Mailbox.status.in_(("UNREAD", "READ")),
             Mailbox.deleted_at.is_(None),
+            Mailbox.letter_id.notin_(reported),
         )
         .order_by(Mailbox.id.desc())
         .limit(lim + 1)
@@ -304,6 +392,7 @@ def open_letter(
         if m.expires_at is not None and now > m.expires_at:
             raise AppError("LETTER_EXPIRED")
 
+    req = db.get(LetterRequest, letter.request_id)
     ttl = _stream_ttl(letter)
     stream_expires = now + timedelta(seconds=ttl)
     return responses.ok({
@@ -311,6 +400,9 @@ def open_letter(
         "streamUrlExpiresAt": _iso(stream_expires),
         "openedAt": _iso(m.opened_at),
         "mailboxExpiresAt": _iso(m.expires_at),
+        "requestTitle": req.title if req is not None else "",          # B-8
+        "requestContent": req.content if req is not None else "",      # B-8
+        "senderNickname": _nickname(db, letter.sender_id),             # B-8
     })
 
 
@@ -322,13 +414,17 @@ def get_letter_stream_url(
 ):
     now = datetime.now(timezone.utc)
     letter = _letter_by_public(db, letter_id)
-    if letter is None:
+    if letter is None or letter.status in ("WITHDRAWN", "REJECTED"):
         raise AppError("LETTER_EXPIRED")
-    m = _recipient_mailbox(db, user.id, letter)
-    if m is None or m.status in ("BURNED", "EXPIRED"):
-        raise AppError("LETTER_EXPIRED")
-    if m.expires_at is not None and now > m.expires_at:
-        raise AppError("LETTER_EXPIRED")
+
+    # D-14: 보낸 사람도 자기 편지를 다시 들을 수 있음(보낸 편지 목록·북마크 "나의 목소리").
+    if letter.sender_id != user.id:
+        m = _recipient_mailbox(db, user.id, letter)
+        # 보낸 사람도 받은 사람도 아니면 410 유지
+        if m is None or m.status in ("BURNED", "EXPIRED"):
+            raise AppError("LETTER_EXPIRED")
+        if m.expires_at is not None and now > m.expires_at:
+            raise AppError("LETTER_EXPIRED")
 
     ttl = _stream_ttl(letter)
     return responses.ok({
@@ -364,6 +460,10 @@ def set_letter_reaction(
     if existing is None:
         db.add(Reaction(user_id=user.id, target_type="LETTER",
                         target_id=letter.id, reaction_type=body.reaction_type))
+        # E-3: 보낸 사람에게 "보낸 편지에 응원이 도착했어요"(최초 1회, 읽음 정보는 제공 안 함)
+        if letter.sender_id != user.id:
+            notifications.enqueue_push(db, letter.sender_id, "LETTER_REACTED",
+                                       {"letterId": str(letter.public_id)})
     else:
         existing.reaction_type = body.reaction_type
     db.commit()
@@ -387,5 +487,231 @@ def cancel_letter_reaction(
         ).scalar_one_or_none()
         if existing is not None:
             db.delete(existing)
+            db.commit()
+    return Response(status_code=204)
+
+
+# ---------------- Day 4: 보낸 편지 ----------------
+@router.get("/users/me/sent-letters")
+def list_sent_letters(
+    cursor: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    lim = clamp_limit(limit)
+    after = decode_cursor(cursor)
+    stmt = (
+        select(Letter)
+        .where(
+            Letter.sender_id == user.id,
+            Letter.sender_pruned_at.is_(None),   # E-2 보관 30개 초과분 제외
+        )
+        .order_by(Letter.id.desc())
+        .limit(lim + 1)
+    )
+    if after is not None:
+        stmt = stmt.where(Letter.id < after)
+    rows = db.execute(stmt).scalars().all()
+    items, next_id = take_page(rows, lim)
+
+    cards = [
+        _sent_letter(db, letter, db.get(LetterRequest, letter.request_id))
+        for letter in items
+    ]
+    next_cursor = encode_cursor(next_id) if next_id is not None else None
+    return responses.page(cards, next_cursor)
+
+
+@router.delete("/users/me/sent-letters/{letter_id}", status_code=204)
+def delete_sent_letter(
+    letter_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    now = datetime.now(timezone.utc)
+    letter = _letter_by_public(db, letter_id)
+    if letter is None or letter.sender_id != user.id:
+        raise AppError("CONTENT_UNAVAILABLE", "대상을 찾을 수 없어요", status=404)
+
+    letter.status = "WITHDRAWN"
+    # 받은 사람 우체통에서 제거
+    for m in db.execute(
+        select(Mailbox).where(Mailbox.letter_id == letter.id, Mailbox.deleted_at.is_(None))
+    ).scalars().all():
+        m.status = "EXPIRED"
+        m.deleted_at = now
+    # 북마크(받은/보낸)에서 제거
+    for b in db.execute(
+        select(LetterBookmark).where(LetterBookmark.letter_id == letter.id)
+    ).scalars().all():
+        db.delete(b)
+    # 참조 사라짐 → S3 삭제 등록(D-18)
+    jobs.enqueue_s3_delete(db, letter.audio_key)
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---------------- Day 4: 편지 북마크 ----------------
+def _bookmark_item(db: Session, b: LetterBookmark, letter: Letter, req: Optional[LetterRequest]) -> dict:
+    now = datetime.now(timezone.utc)
+    ttl_h = settings_svc.get_int(db, "opened_letter_ttl_hours", 24)
+    received_at: Optional[datetime] = None
+    disappears = False
+
+    if b.direction == "RECEIVED":
+        m = _recipient_mailbox(db, b.user_id, letter)
+        received_at = m.created_at if m is not None else None
+        # 북마크 해제하면: 열어 본 지 24시간이 지난 편지는 바로 사라짐(B-10)
+        if m is not None and m.opened_at is not None:
+            disappears = (m.opened_at + timedelta(hours=ttl_h)) <= now
+    else:  # SENT
+        received_at = letter.submitted_at
+        # 보관 30개에서 이미 밀려난 편지는 북마크 해제 시 사라짐(B-10)
+        disappears = letter.sender_pruned_at is not None
+
+    return {
+        "id": str(letter.public_id),
+        "direction": b.direction,
+        "requestTitle": req.title if req is not None else "",
+        "stampImageUrl": _stamp_url(db, letter.stamp_id),
+        "bookmarkedAt": _iso(b.created_at),
+        "receivedAt": _iso(received_at),      # B-10 정렬용
+        "disappearsOnRemove": disappears,     # B-10
+    }
+
+
+@router.get("/users/me/bookmarks")
+def list_bookmarks(
+    cursor: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    lim = clamp_limit(limit)
+    after = decode_cursor(cursor)
+    stmt = (
+        select(LetterBookmark)
+        .where(LetterBookmark.user_id == user.id)
+        .order_by(LetterBookmark.id.desc())
+        .limit(lim + 1)
+    )
+    if after is not None:
+        stmt = stmt.where(LetterBookmark.id < after)
+    rows = db.execute(stmt).scalars().all()
+    items, next_id = take_page(rows, lim)
+
+    cards = []
+    for b in items:
+        letter = db.get(Letter, b.letter_id)
+        if letter is None:
+            continue
+        req = db.get(LetterRequest, letter.request_id)
+        cards.append(_bookmark_item(db, b, letter, req))
+    next_cursor = encode_cursor(next_id) if next_id is not None else None
+    return responses.page(cards, next_cursor)
+
+
+def _bookmark_direction(db: Session, user_id: int, letter: Letter) -> Optional[str]:
+    if letter.sender_id == user_id:
+        return "SENT"
+    m = db.execute(
+        select(Mailbox).where(
+            Mailbox.recipient_id == user_id,
+            Mailbox.letter_id == letter.id,
+            Mailbox.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if m is not None and m.status not in ("BURNED", "EXPIRED"):
+        return "RECEIVED"
+    return None
+
+
+@router.put("/letters/{letter_id}/bookmark")
+def add_bookmark(
+    letter_id: UUID,
+    body: Optional[LetterBookmarkBody] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    letter = _letter_by_public(db, letter_id)
+    if letter is None or letter.status in ("WITHDRAWN", "REJECTED"):
+        raise AppError("CONTENT_UNAVAILABLE", "더 이상 들을 수 없는 편지예요")
+    direction = _bookmark_direction(db, user.id, letter)
+    if direction is None:
+        raise AppError("CONTENT_UNAVAILABLE", "더 이상 들을 수 없는 편지예요")
+    req = db.get(LetterRequest, letter.request_id)
+
+    existing = db.execute(
+        select(LetterBookmark).where(
+            LetterBookmark.user_id == user.id, LetterBookmark.letter_id == letter.id
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return responses.ok(_bookmark_item(db, existing, letter, req))  # 멱등
+
+    max_bm = settings_svc.get_int(db, "letter_bookmark_max", 30)
+    total = db.execute(
+        select(func.count(LetterBookmark.id)).where(LetterBookmark.user_id == user.id)
+    ).scalar_one()
+    if total >= max_bm:
+        oldest = db.execute(
+            select(LetterBookmark)
+            .where(LetterBookmark.user_id == user.id)
+            .order_by(LetterBookmark.created_at.asc(), LetterBookmark.id.asc())
+            .limit(1)
+        ).scalar_one_or_none()
+        replace = bool(body.replace_oldest) if body is not None else False
+        if not replace:
+            o_letter = db.get(Letter, oldest.letter_id) if oldest is not None else None
+            o_req = db.get(LetterRequest, o_letter.request_id) if o_letter is not None else None
+            raise AppError("BOOKMARK_FULL", details={"oldestBookmark": {
+                "id": str(o_letter.public_id) if o_letter is not None else None,
+                "requestTitle": o_req.title if o_req is not None else "",
+                "direction": oldest.direction if oldest is not None else None,
+            }})
+        if oldest is not None:
+            db.delete(oldest)
+
+    bm = LetterBookmark(user_id=user.id, letter_id=letter.id, direction=direction)
+    db.add(bm)
+    # D-17: 받은 편지를 북마크하면 24시간 소멸 대상에서 제외 → expiresAt=null
+    if direction == "RECEIVED":
+        m = _recipient_mailbox(db, user.id, letter)
+        if m is not None:
+            m.expires_at = None
+    db.commit()
+    db.refresh(bm)
+    return responses.ok(_bookmark_item(db, bm, letter, req))
+
+
+@router.delete("/letters/{letter_id}/bookmark", status_code=204)
+def remove_bookmark(
+    letter_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    now = datetime.now(timezone.utc)
+    letter = _letter_by_public(db, letter_id)
+    if letter is not None:
+        bm = db.execute(
+            select(LetterBookmark).where(
+                LetterBookmark.user_id == user.id, LetterBookmark.letter_id == letter.id
+            )
+        ).scalar_one_or_none()
+        if bm is not None:
+            direction = bm.direction
+            db.delete(bm)
+            # D-17: 받은 편지는 해제 시 24시간 타이머 복원. 이미 지났으면 즉시 소멸.
+            if direction == "RECEIVED":
+                m = _recipient_mailbox(db, user.id, letter)
+                if m is not None and m.status == "READ" and m.opened_at is not None:
+                    ttl_h = settings_svc.get_int(db, "opened_letter_ttl_hours", 24)
+                    expires_at = m.opened_at + timedelta(hours=ttl_h)
+                    if expires_at <= now:
+                        m.status = "EXPIRED"
+                        m.deleted_at = now
+                    else:
+                        m.expires_at = expires_at
             db.commit()
     return Response(status_code=204)

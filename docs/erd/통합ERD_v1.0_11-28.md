@@ -1,10 +1,10 @@
-# 토독(Todok) 백엔드 통합 ERD (v1.0)
+# 토독(Todok) 백엔드 통합 ERD (v1.1)
 
-> **작성일**: 2026-11-28
+> **작성일**: 2026-11-28 (v1.1: 2026-11-30)
 > **작성자**: 개발자 2 (개발자 1 신서현 ERD + 개발자 2 박나현 ERD 통합)
 > **기준 문서**: MoSCoW v4.0 · PRD v4.0 · IA+Depth v3.0 · FlowChart v3.0 · API 명세서 v1.0
 > **DBMS**: PostgreSQL / 시간 = `TIMESTAMPTZ`(서버 표준시각) / enum = `VARCHAR + CHECK`
-> **상태**: 통합 1차 — 교차 리뷰 반영본. 함께 보는 파일: `통합schema_v1.0_11-28.sql`
+> **상태**: v1.2 — 교차 리뷰 반영 + **모든 미결/조율 항목 확정(D-1~D-19)**. 함께 보는 파일: `통합schema_v1.0_11-28.sql`
 
 ---
 
@@ -24,6 +24,15 @@
 | D-8 | 제재 보존 vs 탈퇴 | `sanctions`는 탈퇴해도 보존(users에 `ON DELETE` cascade 미적용, `user_id`는 논리 참조). 개발자 1 탈퇴 로직이 활성 `UPLOAD_BLOCK`을 읽어 `withdrawn_users.retain_until`에 반영 | 재가입 제재 회피 확인(withdrawn_users 목적)과 결합, 도메인 간 결합도 최소화 |
 | D-9 | "내가 신고한 대상 제외" | 개발자 2 `reports`의 `UNIQUE(reporter_id, target_type, target_id)`(reporter_id 선두) 인덱스를 개발자 1 피드 쿼리가 그대로 사용 | 추가 인덱스 불필요, 양쪽 합의 |
 | D-10 | 서버 작업 실행 위치 | 재시도성 작업(탈퇴·S3·FCM·unlink)은 개발자 1 `job_queue`. 주기성 배치(편지 마감·0통 삭제·24h 소멸·5개 소각)는 서버 스케줄러가 각 도메인 테이블을 `FOR UPDATE SKIP LOCKED`로 스캔 | 계획서 "서버 내 스케줄러 + DB 작업 표" 방침 |
+| D-11 | L-04 마감 후 전달 | **전달한다.** `letters.submitted_at ≤ letter_requests.expires_at`이면 마감 뒤 승인돼도 전달. 마감 시점에 마감 전 제출·검수 중(REVIEWING) 편지가 있으면 요청을 `CLOSING`(마감 보류)으로 두고, 해당 편지 검수가 모두 끝나면 `CLOSED`/`EXPIRED` 확정 | 마감 전에 녹음·제출한 사람의 노력을 존중, 요청자 편지 도착률↑. 상태값·`submitted_at`로 결정적 처리 |
+| D-12 | L-09 0통 요청 | **푸시 없음 + 소프트 삭제**(`status=EXPIRED`, `deleted_at`), `settings.expired_request_retention_days`(=7일) 보관 후 하드 삭제. 앱엔 "사라짐"으로 표시(실패 문구 금지) | 서운함 최소화(PRD), 7일 내 재요청·문의 대응 여지. 조용한 실패처럼 보이지 않게 |
+| D-13 | 마감 임박 기준 시간 | `settings.request_closing_soon_hours = **6**`. 게시 24h 중 마지막 6시간 요청을 `GET /letter-requests` 상단 "마감 임박" 묶음에 강조 | 편지는 30초 녹음이라 6h면 충분히 구제 가능, 0통 요청 도착률↑. 운영 설정으로 조정 가능 |
+| D-14 | STT 글자 보관 | 대상(`readings`/`letters`)의 `stt_text`는 **해당 레코드 수명과 동일**하게만 보관. 콘텐츠 회수·반려·만료·삭제 시 `stt_text`도 즉시 함께 삭제. 별도 장기 보관·백업 없음(`stt_jobs`는 결과 미저장) | 개인정보 최소 보관(PRD) + RTZR 재학습·복제 금지와 일관. 검수·신고는 콘텐츠가 살아있는 동안만 필요 |
+| D-15 | 제재 보존 기간 | **1년.** 탈퇴 시 개발자 1 로직이 `withdrawn_users.retain_until = max(now + 365d, 활성 UPLOAD_BLOCK.ends_at)` 설정, 경과 후 `withdrawn_users`·`sanctions` 하드 삭제. `settings.sanction_retention_days = 365` | 재가입 제재 회피 방지엔 충분, 과도하지 않음. 제재 이력은 `kakao_hash`(익명)로만 참조해 개인정보 최소화 |
+| D-16 | RTZR 데이터 방침 | STT 전송 데이터는 **변환(원문 대조) 외 미보관**, **AI 학습·음성 복제 금지**, **재위탁 금지**를 전제로 설계·방침 문구 작성. 벤더 약관 원문·단가 확인은 계약 절차로 분리(코드·스키마 블로킹 아님). 비용은 Phase 0 AWS Budgets·STT 일별 집계로 모니터링 | 약관 확정 전에도 가장 보수적인 개인정보·보안 전제로 진행하면 재작업 없음. 단가는 설계에 영향 없음 |
+| D-17 | 소각 알림 1회 감지 | **별도 플래그·컬럼 없음.** 편지 도착 트랜잭션에서 UNREAD 수가 **4→5로 전이**할 때만 발송. UNREAD는 도착당 +1이라 전이는 정확히 1회, 5 유지 중 재도착은 전이 없음 → 중복 없음 | 개발자 1 `notification_settings` 스키마 변경 의존 제거, 상태 전이로 자연히 "1회" 보장 |
+| D-18 | S3 음성 삭제 트리거 | 편지 음성은 `letters`가 `WITHDRAWN`/`REJECTED`이고 `letter_bookmarks` 참조가 없을 때만 `job_queue(job_type='S3_DELETE', payload={audio_key})`. 열람 24h 삭제(작업 ②)는 `mailbox` 행만 제거(발신자 보관분 유지). 표준 job_type `S3_DELETE`·`FCM_SEND`. 개발자 1 일일 S3 정리는 orphan 스윕 안전망 | 발신자 보낸 편지·북마크 참조를 깨지 않음, 공용 `job_queue` 재사용으로 도메인 결합 최소 |
+| D-19 | 운영자 웹 구축 방식 | **서버 사이드 렌더링 경량 관리자 페이지**(FastAPI + 템플릿, SQLAdmin/Starlette-admin 계열). REST admin API 그대로 사용, 운영자 인증 재사용 | 2인 팀 공수 최소, SPA 빌드·배포·인증 중복 없음, 음성 재생·STT 원문 대조 커스텀 뷰 구현 용이. 로우코드는 2순위(커스텀·보안 제약), 확장 시 SPA 전환 |
 
 ---
 
@@ -365,8 +374,9 @@ erDiagram
 | `letter_bookmark_max` | 30 | L-10 |
 | `opened_letter_ttl_hours` | 24 | L-06 |
 | `request_publish_ttl_hours` | 24 | 요청 게시 |
-| `expired_request_retention_days` | 7 | L-09(가정) |
-| `request_closing_soon_hours` | (미정) | 마감 임박, L-03 디자인팀 |
+| `expired_request_retention_days` | 7 | L-09 0통 소프트삭제 보관(D-12) |
+| `request_closing_soon_hours` | 6 | 마감 임박 기준(D-13) |
+| `sanction_retention_days` | 365 | 제재 보존 기간(D-15) |
 
 카테고리별 글자 수·제한 시간은 `passages`(개발자 1)/운영 설정 공동 관리.
 
@@ -390,18 +400,7 @@ erDiagram
 
 ---
 
-## 5. 남은 미결 (팀 회의 확정 필요 — 스키마는 가정으로 동작 가능)
-
-| 항목 | 현재 가정 | 확정 시 영향 |
-| --- | --- | --- |
-| L-04 마감 후 전달 | 제출≤마감이면 전달, `CLOSING` 보류 | `letters.submitted_at`, `letter_requests.status` |
-| L-09 0통 알림 | 푸시 없음 + 7일 소프트 삭제 | `deleted_at`, `settings` |
-| 마감 임박 기준 시간 | 미정 | `settings.request_closing_soon_hours` |
-| STT 글자 보관 기간 | 검수·신고 종료 후 삭제 검토 | `readings`/`letters.stt_text` 정리 배치 |
-| 제재 보존 기간 | 6개월~1년 | `withdrawn_users.retain_until` 산정식 |
-| RTZR 약관·단가 | 확정 문구 미기재 | STT 방침 문구 |
-
----
-
-## 6. 변경 이력
+## 5. 변경 이력
 - v1.0 (11/28): 개발자 1 ERD + 개발자 2 ERD 통합, 교차 리뷰 결정 D-1~D-10 반영.
+- v1.1 (11/30): 기존 "팀 회의 확정 필요" 6개 항목을 전부 확정(D-11~D-16)하고 해당 미결 섹션 제거. `settings`에 `request_closing_soon_hours=6`·`sanction_retention_days=365` 반영.
+- v1.2 (11/30): 구 "11/29 조율 필요" 3개 항목 확정(D-17 소각 알림 전이 감지·플래그 제거, D-18 S3 삭제 트리거·job_type, D-19 운영자 웹 SSR 경량 관리자).

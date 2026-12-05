@@ -1,6 +1,6 @@
 -- =============================================================
--- 토독(Todok) 백엔드 통합 스키마 (v1.0)
--- 작성일: 2026-11-28 / 개발자 1(회원·인증·낭독) + 개발자 2(편지·운영자) 통합
+-- 토독(Todok) 백엔드 통합 스키마 (v1.1)
+-- 작성일: 2026-11-28 (v1.1: 2026-11-30) / 개발자 1(회원·인증·낭독) + 개발자 2(편지·운영자) 통합
 -- 기준: MoSCoW v4.0 · PRD v4.0 · IA+Depth v3.0 · FlowChart v3.0 · API 명세서 v1.0
 -- DBMS: PostgreSQL / 시간 TIMESTAMPTZ / enum = VARCHAR+CHECK(D-3)
 --
@@ -11,6 +11,12 @@
 --   D-6 다형참조 (target_type,target_id) 패턴 통일 (DB FK 불가, 앱 무결성)
 --   D-7 reactions 공용 1테이블 (편지 포함)
 --   D-8 sanctions는 users 삭제와 무관하게 보존 (cascade 미적용)
+--   D-11 L-04 마감 후 전달(submitted_at ≤ expires_at), 검수중이면 CLOSING 보류
+--   D-12 L-09 0통: EXPIRED 소프트삭제·푸시없음, expired_request_retention_days(7일) 후 하드삭제
+--   D-13 마감 임박 = request_closing_soon_hours(6h)
+--   D-14 STT 글자는 대상 레코드 수명과 동일 보관, 삭제 시 즉시 함께 삭제
+--   D-15 제재 보존 1년(sanction_retention_days=365), 탈퇴 시 withdrawn_users.retain_until 반영
+--   D-16 RTZR: 변환 외 미보관·학습/복제·재위탁 금지 전제
 -- =============================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- gen_random_uuid()
@@ -316,8 +322,9 @@ INSERT INTO settings (key, value, value_type, description) VALUES
   ('letter_bookmark_max',            '30', 'INT', 'L-10 편지 북마크 최대 수'),
   ('opened_letter_ttl_hours',        '24', 'INT', 'L-06 열람 편지 소멸 시간'),
   ('request_publish_ttl_hours',      '24', 'INT', '요청 게시 유지 시간'),
-  ('expired_request_retention_days', '7',  'INT', 'L-09 0통 요청 소프트 삭제 보관(가정)');
--- ('request_closing_soon_hours', ?, 'INT', '마감 임박 기준 — 미정(L-03)')
+  ('expired_request_retention_days', '7',  'INT', 'L-09 0통 요청 소프트 삭제 보관(D-12)'),
+  ('request_closing_soon_hours',     '6',  'INT', '마감 임박 기준 시간(D-13)'),
+  ('sanction_retention_days',        '365','INT', '제재 보존 기간(D-15)');
 
 -- D-5: STT 글자는 대상(readings/letters)의 stt_text를 조인해 표시, 여기 저장 안 함
 CREATE TABLE review_queue (

@@ -48,6 +48,9 @@ class PassageUpsert(BaseModel):
     text: str
     category: str
     mood: Optional[str] = None
+    # Optional additive field: keeps the existing admin contract compatible while
+    # allowing the app's required passage provenance to be managed.
+    source: Optional[str] = Field(default=None, max_length=255)
     is_active: bool = Field(default=True, alias="isActive")
 
 
@@ -66,3 +69,8 @@ class PolicyUpsert(BaseModel):
     content: str
     is_required: bool = Field(alias="isRequired")
     effective_at: datetime = Field(alias="effectiveAt")
+
+
+class ReportDecisionBody(BaseModel):
+    decision: str   # NO_ISSUE / ACTIONED
+    memo: Optional[str] = None

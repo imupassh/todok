@@ -90,6 +90,7 @@ def reject(db: Session, review_id: int, admin_id: int, reason_code: str,
         letter = db.get(Letter, item.target_id)
         if letter is not None:
             letter.status = "REJECTED"
+            letter.reject_reason_code = reason_code  # B-9 발신자 노출용
             bookmarked = db.query(LetterBookmark.id).filter(LetterBookmark.letter_id == letter.id).first()
             if bookmarked is None:
                 from app.services.job_queue import enqueue_s3_delete

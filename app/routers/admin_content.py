@@ -37,6 +37,7 @@ def _passage_dict(p: Passage) -> dict:
         "text": p.text,
         "category": p.category,
         "mood": p.mood,
+        "source": p.source,
         "charCount": passages_svc.char_count(p.text),
         "maxRecordSec": p.max_record_sec,
         "isActive": p.is_active,
@@ -74,6 +75,7 @@ def create_passage(
         text=body.text,
         category=body.category,
         mood=body.mood,
+        source=body.source.strip() or None if body.source is not None else None,
         max_record_sec=passages_svc.compute_max_record_sec(db, body.text),
         is_active=body.is_active,
     )
@@ -96,6 +98,8 @@ def update_passage(
     p.text = body.text
     p.category = body.category
     p.mood = body.mood
+    if "source" in body.model_fields_set:
+        p.source = body.source.strip() or None if body.source is not None else None
     p.is_active = body.is_active
     p.max_record_sec = passages_svc.compute_max_record_sec(db, body.text)
     db.commit()

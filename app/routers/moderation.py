@@ -13,7 +13,7 @@ from app.core import responses
 from app.core.errors import AppError
 from app.core.security import get_current_user
 from app.database import get_db
-from app.models import Letter, Report, User
+from app.models import Letter, LetterRequest, Report, User
 from app.schemas.moderation import ReportCreateRequest
 from app.services import reference
 
@@ -39,6 +39,13 @@ def _resolve_target(db: Session, target_type: str, public_id: UUID):
         if letter is None or letter.status in ("WITHDRAWN", "REJECTED"):
             return None
         return letter.id
+    if target_type == "REQUEST":
+        lr = db.execute(
+            select(LetterRequest).where(LetterRequest.public_id == public_id)
+        ).scalar_one_or_none()
+        if lr is None or lr.deleted_at is not None or lr.status in ("REJECTED", "EXPIRED"):
+            return None
+        return lr.id
     if target_type == "READING":
         # 개발자 1 테이블: raw SQL (회수·삭제·숨김 제외)
         row = db.execute(
@@ -59,8 +66,8 @@ def create_report(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if body.target_type not in ("READING", "LETTER"):
-        raise AppError("SERVER_ERROR", "targetType은 READING/LETTER예요", status=400)
+    if body.target_type not in ("READING", "LETTER", "REQUEST"):
+        raise AppError("SERVER_ERROR", "targetType은 READING/LETTER/REQUEST예요", status=400)
     if not reference.is_report_code(body.reason_code):
         raise AppError("SERVER_ERROR", "알 수 없는 신고 사유예요", status=400)
 
@@ -79,15 +86,17 @@ def create_report(
     if dup is not None:
         raise AppError("ALREADY_REPORTED")
 
+    detail = (body.detail or "").strip() or None
     report = Report(
         reporter_id=user.id,
         target_type=body.target_type,
         target_id=target_id,
         reason_code=body.reason_code,
+        detail=detail,          # B-12 신고 상세(ETC 자유 입력)
         status="PENDING",
     )
     db.add(report)
     db.commit()
     db.refresh(report)
-    # 신고자에게만 즉시 숨김(목록·피드에서 reports를 조인해 제외)
-    return responses.ok({"reportId": report.id, "hiddenForReporter": True})
+    # 신고자에게만 즉시 숨김(목록·피드에서 reports를 조인해 제외). reportId는 UUID(B-12).
+    return responses.ok({"reportId": str(report.public_id), "hiddenForReporter": True})
