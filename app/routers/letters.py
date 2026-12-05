@@ -26,6 +26,7 @@ from app.schemas.letter import (
     LetterBookmarkBody, LetterCreateRequest, LetterReactionBody, LetterUploadUrlRequest,
 )
 from app.services import jobs, notifications, reference, settings as settings_svc, storage, stt
+from app.services import voices as voices_svc
 from app.services.sanctions import check_sanction
 
 router = APIRouter(prefix="/api/v1", tags=["letters"])
@@ -534,6 +535,18 @@ def delete_sent_letter(
         db.delete(b)
     # 참조 사라짐 → S3 삭제 등록(D-18)
     jobs.enqueue_s3_delete(db, letter.audio_key)
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---------------- F-2: 내 음성·STT 전체 삭제 ----------------
+@router.delete("/users/me/voices", status_code=204)
+def delete_my_voices(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # 내가 올린 모든 편지·낭독 음성과 STT를 내린다(앱은 그때까지 메뉴 숨김).
+    voices_svc.purge_user_voices(db, user.id)
     db.commit()
     return Response(status_code=204)
 
