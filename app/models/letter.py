@@ -54,6 +54,8 @@ class LetterRequest(Base):
     # E-1 답장 정원(3명) 충족 시각 + 완료 팝업 확인 여부(C-4)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     completion_acknowledged = Column(Boolean, nullable=False, default=False)
+    # REQUEST_EXPIRING 마감 임박 알림 1회 발송 플래그(작업 ⑥ notify_expiring_requests)
+    expiring_notified_at = Column(DateTime(timezone=True), nullable=True)
     deleted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.models import Letter, LetterRequest
-from app.services import settings as settings_svc
+from app.services import notifications, settings as settings_svc
 
 
 def _has_pending_letters(db: Session, request_id: int) -> bool:
@@ -65,6 +65,37 @@ def close_expired_requests(db: Session) -> dict:
 
     db.commit()
     return result
+
+
+def notify_expiring_requests(db: Session) -> int:
+    """마감 임박(기본 6시간 이내) PUBLISHED 요청의 작성자에게 REQUEST_EXPIRING 1회 발송.
+
+    expiring_notified_at 플래그로 중복 발송을 막는다(스케줄러가 주기 호출).
+    """
+    now = datetime.now(timezone.utc)
+    soon_h = settings_svc.get_int(db, "request_closing_soon_hours", 6)
+    threshold = now + timedelta(hours=soon_h)
+
+    rows = db.execute(
+        select(LetterRequest)
+        .where(
+            LetterRequest.status == "PUBLISHED",
+            LetterRequest.expires_at.isnot(None),
+            LetterRequest.expires_at > now,          # 아직 마감 전
+            LetterRequest.expires_at <= threshold,   # 임박 구간
+            LetterRequest.expiring_notified_at.is_(None),
+            LetterRequest.deleted_at.is_(None),
+        )
+        .with_for_update(skip_locked=True)
+    ).scalars().all()
+    for lr in rows:
+        notifications.enqueue_push(
+            db, lr.requester_id, "REQUEST_EXPIRING",
+            {"requestId": str(lr.public_id)},
+        )
+        lr.expiring_notified_at = now
+    db.commit()
+    return len(rows)
 
 
 def purge_expired_requests(db: Session) -> int:
