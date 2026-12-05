@@ -32,13 +32,33 @@ class RefreshBody(BaseModel):
 
 
 def verify_kakao_access_token(token: str) -> int:
-    """Replaceable provider boundary. Development accepts mock:<stable-subject>."""
+    """Verify a Kakao access token and return Kakao's stable numeric user ID."""
     if is_development() and get_setting("KAKAO_AUTH_MODE", "mock") == "mock":
         mock_subject = token[5:] if token.startswith("mock:") else ""
         if not mock_subject.isdecimal():
             raise ApiError("AUTH_EXPIRED", "카카오 인증 토큰이 올바르지 않습니다.", status=401)
         return int(mock_subject)
-    raise ApiError("SERVER_ERROR", "카카오 인증 연동이 아직 설정되지 않았습니다.", status=503)
+
+    import urllib.error
+
+    request = urllib.request.Request(
+        "https://kapi.kakao.com/v2/user/me",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            raise ApiError("AUTH_EXPIRED", "카카오 인증 토큰이 만료되었거나 올바르지 않습니다.", status=401) from exc
+        raise ApiError("SERVER_ERROR", "카카오 인증을 확인하지 못했습니다.", status=503) from exc
+    except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError) as exc:
+        raise ApiError("SERVER_ERROR", "카카오 인증을 확인하지 못했습니다.", status=503) from exc
+
+    kakao_id = payload.get("id") if isinstance(payload, dict) else None
+    if isinstance(kakao_id, bool) or not str(kakao_id or "").isdecimal():
+        raise ApiError("AUTH_EXPIRED", "카카오 인증 토큰이 올바르지 않습니다.", status=401)
+    return int(kakao_id)
 
 
 def _issue_refresh(db: Session, user: User, family_id: UUID | None = None) -> str:

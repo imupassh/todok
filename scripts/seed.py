@@ -25,21 +25,23 @@ SETTINGS = [
     ("request_cooldown_hours", "24", "INT", "L-02 편지 요청 쿨다운"),
     ("letter_duration_sec", "30", "INT", "편지 녹음 최대 길이(초)"),
     ("unread_letter_max", "5", "INT", "L-07 안 읽은 편지 최대 수"),
+    ("letter_reply_max", "3", "INT", "E-1 편지 요청당 답장 정원"),
     ("letter_bookmark_max", "30", "INT", "L-10 편지 북마크 최대 수"),
     ("opened_letter_ttl_hours", "24", "INT", "L-06 열람 편지 소멸 시간"),
     ("request_publish_ttl_hours", "24", "INT", "요청 게시 유지 시간"),
     ("expired_request_retention_days", "7", "INT", "L-09 0통 요청 소프트 삭제 보관(D-12)"),
     ("request_closing_soon_hours", "6", "INT", "마감 임박 기준 시간(D-13)"),
     ("sanction_retention_days", "365", "INT", "제재 보존 기간(D-15)"),
+    ("sanction_block_days", "7", "INT", "A-03 3회 누적 시 올리기 제한 기간(일)"),
     ("reading_chars_per_sec", "3", "INT", "A-06 낭독 속도(글자/초) — maxRecordSec 자동 계산"),
     ("passage_min_record_sec", "30", "INT", "A-06 문장 최소 제한 시간(초)"),
     ("passage_max_record_sec_cap", "300", "INT", "A-06 문장 최대 제한 시간 상한(초)"),
 ]
 
 PASSAGES = [
-    ("오늘도 무사히 하루를 보낸 당신에게 작은 응원을 보냅니다.", "명언", "위로"),
-    ("바람이 분다. 살아야겠다.", "시", "짧은"),
-    ("천 리 길도 한 걸음부터 시작된다.", "명언", "격려"),
+    ("천천히 걸어도 괜찮아요. 오늘의 한 걸음이 내일을 만듭니다.", "명언", "위로", "토독 개발용 창작 예문"),
+    ("마음이 복잡한 날에는 숨을 고르는 것만으로도 충분해요.", "짧은 글", "평온", "토독 개발용 창작 예문"),
+    ("누군가의 속도와 비교하지 않고 나의 리듬을 지켜도 괜찮습니다.", "짧은 글", "격려", "토독 개발용 창작 예문"),
 ]
 
 # 임시 약관 시드 (PM이 실제 약관으로 /admin/policies/{type} 교체)
@@ -112,16 +114,20 @@ def run() -> None:
         # settings가 먼저 들어가야 maxRecordSec 자동 계산이 올바른 값을 쓴다
         db.flush()
 
-        for ptext, category, mood in PASSAGES:
+        for ptext, category, mood, source in PASSAGES:
             exists = db.execute(
                 select(Passage).where(Passage.text == ptext)
             ).scalar_one_or_none()
             if exists is None:
                 db.add(Passage(
                     text=ptext, category=category, mood=mood,
+                    source=source,
                     max_record_sec=passages_svc.compute_max_record_sec(db, ptext),
                     is_active=True,
                 ))
+            elif not exists.source:
+                # Existing development seeds remain visible only with honest provenance.
+                exists.source = source
 
         for ptype, version, title, content, required in POLICIES:
             exists = db.execute(

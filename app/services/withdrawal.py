@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     Consent, JobQueue, Letter, LetterBookmark, LetterRequest, Mailbox, NotificationSettings,
-    PushToken, Reaction, Reading, RefreshToken, Report, ReviewQueue, Sanction, SttJob,
+    Notification, PushToken, Reaction, Reading, RefreshToken, Report, ReviewQueue, Sanction, SttJob,
     User, WithdrawnUser,
 )
 from app.services.job_queue import enqueue_s3_delete
@@ -119,8 +119,16 @@ def erase_user(db: Session, user_id: int) -> None:
     db.query(Reaction).filter(Reaction.user_id == user_id).delete(synchronize_session=False)
     db.query(RefreshToken).filter(RefreshToken.user_id == user_id).delete(synchronize_session=False)
     db.query(Consent).filter(Consent.user_id == user_id).delete(synchronize_session=False)
+    db.query(Notification).filter(Notification.user_id == user_id).delete(synchronize_session=False)
     db.query(PushToken).filter(PushToken.user_id == user_id).delete(synchronize_session=False)
     db.query(NotificationSettings).filter(NotificationSettings.user_id == user_id).delete(synchronize_session=False)
+    pending_pushes = db.query(JobQueue).filter(
+        JobQueue.job_type == "FCM_SEND", JobQueue.status == "PENDING"
+    ).all()
+    for job in pending_pushes:
+        if str((job.payload or {}).get("userId", "")) == str(user_id):
+            job.status = "DONE"
+            job.payload = {"cancelled": "USER_WITHDRAWN"}
     # Sanctions are intentionally retained without a users FK (ERD D-8).
     db.delete(user)
     db.commit()

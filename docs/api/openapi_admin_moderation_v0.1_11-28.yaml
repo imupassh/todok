@@ -11,7 +11,8 @@ info:
     - 앱 노출 식별자는 public_id(UUID). 운영자 웹 전용 자원(review/report/sanction)은 운영자 전용 내부 정수 id 사용.
     - 시간 ISO-8601 UTC. 목록은 커서 페이지네이션(cursor/limit, meta.nextCursor).
     - 공용 3개(reaction-types·report-reasons·reports)는 앱 사용자(로그인) 대상.
-    - 운영자 웹 14개(/admin/*)는 운영자 권한 계정만. 비운영자는 403 FORBIDDEN. 구축 방식(SPA/SSR 등)은 미정.
+    - 운영자 웹 14개(/admin/*)는 운영자 권한 계정만. 비운영자는 403 FORBIDDEN.
+      구축 방식: 서버 사이드 렌더링 경량 관리자(FastAPI + 템플릿, SQLAdmin/Starlette-admin 계열)로 확정(D-19) — 이 REST admin API를 그대로 사용.
 
 servers:
   - url: https://api.todok.example/api/v1

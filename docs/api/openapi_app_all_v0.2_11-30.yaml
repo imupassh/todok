@@ -1,0 +1,1207 @@
+openapi: 3.0.3
+info:
+  title: 토독(Todok) 앱 전체 통합 API (개발자 1 + 개발자 2, 운영자 제외)
+  version: 0.2.0-draft
+  description: |
+    프론트엔드(앱) 전달용 단일 OpenAPI. 운영자 웹(/admin/*)과 서버 내부 작업은 제외.
+    범위: 개발자 1(회원·인증·낭독) + 개발자 2(편지·우체통·북마크) + 신고·반응 공용.
+    작성일 2026-11-30. 기준: 통합ERD v1.2 · API 명세서 v1.0 · MoSCoW v4.0.
+
+    [충돌 조정(제 판단으로 통일)]
+    - 낭독 북마크 목록은 `/users/me/reading-bookmarks`, 편지 북마크 목록은 `/users/me/bookmarks`로 분리
+      (개발자 1 md가 양쪽을 `/users/me/bookmarks`로 써 충돌 → 원 API 명세서 표기로 분리).
+    - 응원 반응은 낭독·편지 모두 `PUT`(등록·변경)+`DELETE`(취소)로 통일
+      (편지가 기존 POST였으나 reactions UNIQUE(user,target)·변경 가능 D-7과 일치하도록 PUT/DELETE로 변경).
+
+    [공통 규칙]
+    - 응답 봉투: 성공 `{ "data": <body> }` / 실패 `{ "error": { code, message, details? } }` (스키마는 data 본문만).
+    - 식별자 `id`는 `public_id`(UUID). 낭독 문장(passages)처럼 공개 카탈로그는 내부 정수 id 사용.
+    - 목록은 커서 페이지네이션(cursor/limit, meta.nextCursor). 시간 ISO-8601 UTC.
+    - 평가 없는 구조(C-09): 비교용 숫자 미노출, 반응은 코드만.
+    - 음성은 서버 미경유(S3 서명 URL PUT→완료 API, 재생 짧은 서명 URL).
+    - 로그인 필수. 예외(공개): `/auth/kakao`, `/auth/refresh`, `/policies/{type}`, `/auth/kakao/unlink`(카카오 콜백).
+
+servers:
+  - url: https://api.todok.example/api/v1
+    description: (초안) 운영
+  - url: https://dev-api.todok.example/api/v1
+    description: (초안) 개발
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: auth-user
+    description: 개발자 1 — 인증·회원
+  - name: reading
+    description: 개발자 1 — 낭독·청취
+  - name: letter-requests
+    description: 개발자 2 — 편지 요청
+  - name: letters
+    description: 개발자 2 — 편지 보내기·우체통·북마크
+  - name: moderation-shared
+    description: 공용 — 신고·반응
+
+paths:
+  # ============================================================
+  # 개발자 1 — 인증 · 회원
+  # ============================================================
+  /auth/kakao:
+    post:
+      tags: [auth-user]
+      summary: 카카오 로그인 → 토독 토큰 발급 (S-01)
+      description: 카카오 토큰 검증 후 회원 조회·생성. next로 앱이 다음 화면(동의/프로필/홈) 결정. 로그인 불필요.
+      operationId: loginKakao
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kakaoAccessToken]
+              properties:
+                kakaoAccessToken: { type: string }
+      responses:
+        '200':
+          description: 토큰 발급
+          content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } }
+        '401':
+          description: 카카오 토큰 검증 실패
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+
+  /auth/refresh:
+    post:
+      tags: [auth-user]
+      summary: Access/Refresh 토큰 재발급 (회전) (S-01)
+      description: Refresh 회전 + 재사용 감지. 로그인 불필요.
+      operationId: refreshToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: 재발급
+          content: { application/json: { schema: { $ref: '#/components/schemas/Tokens' } } }
+        '401':
+          description: 만료·무효·재사용 감지
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: AUTH_EXPIRED, message: "다시 로그인해 주세요" } } } }
+
+  /auth/logout:
+    post:
+      tags: [auth-user]
+      summary: 로그아웃 (Refresh 폐기) (P-03)
+      operationId: logout
+      responses:
+        '204': { description: 로그아웃됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/kakao/unlink:
+    post:
+      tags: [auth-user]
+      summary: 카카오 연결 해제 콜백 → 탈퇴 삭제 실행 (P-04)
+      description: 카카오가 호출. 앱 사용자 토큰 아님(별도 검증).
+      operationId: kakaoUnlinkCallback
+      security: []
+      responses:
+        '200': { description: 접수 }
+
+  /policies/{type}:
+    get:
+      tags: [auth-user]
+      summary: 약관·방침 최신본 조회 (P-03·A-11)
+      description: 로그인 불필요.
+      operationId: getPolicy
+      security: []
+      parameters:
+        - { name: type, in: path, required: true, schema: { type: string, enum: [TERMS, PRIVACY, MARKETING] } }
+      responses:
+        '200':
+          description: 최신 약관
+          content: { application/json: { schema: { $ref: '#/components/schemas/Policy' } } }
+
+  /users/me/consents:
+    post:
+      tags: [auth-user]
+      summary: 약관 동의 + 만 14세 확인 기록 (S-01)
+      operationId: saveConsents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConsentRequest' }
+      responses:
+        '204': { description: 저장됨 }
+        '422':
+          description: 만 14세 미만·필수 미동의
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: CONSENT_REQUIRED, message: "필수 약관에 동의해 주세요" } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /nicknames/availability:
+    get:
+      tags: [auth-user]
+      summary: 닉네임 금지어·중복 확인 (S-01)
+      operationId: checkNickname
+      parameters:
+        - { name: nickname, in: query, required: true, schema: { type: string, maxLength: 10 } }
+      responses:
+        '200':
+          description: 사용 가능 여부
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available]
+                properties:
+                  available: { type: boolean }
+                  reason: { type: string, nullable: true, enum: [BANNED, DUPLICATE] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/profile:
+    patch:
+      tags: [auth-user]
+      summary: 닉네임·아이콘 설정·수정 (S-01)
+      operationId: updateProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nickname: { type: string, maxLength: 10 }
+                avatarCode: { type: string }
+      responses:
+        '200':
+          description: 수정됨
+          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '409':
+          description: 닉네임 금지어·중복
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, examples: { banned: { value: { error: { code: NICKNAME_BANNED, message: "다른 닉네임을 써주세요" } } }, dup: { value: { error: { code: NICKNAME_DUPLICATE, message: "이미 있는 닉네임이에요" } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me:
+    get:
+      tags: [auth-user]
+      summary: 내 정보 조회 (P-01·H-09·L-02·L-04)
+      description: 닉네임·아이콘·가입일 + 제재 상태 + 오늘 남은 업로드·보내기·다음 요청 가능 시각.
+      operationId: getMe
+      responses:
+        '200':
+          description: 내 정보
+          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [auth-user]
+      summary: 회원 탈퇴 (P-04)
+      description: 카카오 연결 해제 → 데이터 삭제 → 토큰 폐기. 실패 단계는 서버 재시도.
+      operationId: withdraw
+      responses:
+        '202': { description: 탈퇴 접수(비동기 삭제) }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/notification-settings:
+    get:
+      tags: [auth-user]
+      summary: 알림 설정 조회 (P-03)
+      operationId: getNotificationSettings
+      responses:
+        '200': { description: 알림 설정, content: { application/json: { schema: { $ref: '#/components/schemas/NotificationSettings' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [auth-user]
+      summary: 알림 설정 변경 (P-03·C-02)
+      operationId: updateNotificationSettings
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/NotificationSettings' } } }
+      responses:
+        '200': { description: 변경됨, content: { application/json: { schema: { $ref: '#/components/schemas/NotificationSettings' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/push-token:
+    put:
+      tags: [auth-user]
+      summary: FCM 푸시 토큰 등록·갱신 (C-02)
+      operationId: upsertPushToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+                platform: { type: string, enum: [ANDROID], default: ANDROID }
+                deviceId: { type: string }
+      responses:
+        '204': { description: 등록됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [auth-user]
+      summary: 푸시 토큰 해제 (C-02)
+      operationId: deletePushToken
+      responses:
+        '204': { description: 해제됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/invite-code:
+    get:
+      tags: [auth-user]
+      summary: 기관 초대 코드 조회 (Should, P-05)
+      operationId: getInviteCode
+      responses:
+        '200': { description: 초대 코드, content: { application/json: { schema: { type: object, properties: { inviteCode: { type: string, nullable: true } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ============================================================
+  # 개발자 1 — 낭독 · 청취
+  # ============================================================
+  /meta/filters:
+    get:
+      tags: [reading]
+      summary: 카테고리·난이도 필터 목록 (H-04·H-13)
+      operationId: getFilters
+      responses:
+        '200':
+          description: 필터
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categories: { type: array, items: { $ref: '#/components/schemas/CodeLabel' } }
+                  moods: { type: array, items: { $ref: '#/components/schemas/CodeLabel' } }
+                  typeTags: { type: array, items: { $ref: '#/components/schemas/CodeLabel' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /passages:
+    get:
+      tags: [reading]
+      summary: 낭독 문장 목록(읽을 글) (H-02·H-04)
+      operationId: getPassages
+      parameters:
+        - { name: category, in: query, required: false, schema: { type: string } }
+        - { name: mood, in: query, required: false, schema: { type: string } }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 문장 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Passage' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /readings/upload-url:
+    post:
+      tags: [reading]
+      summary: 낭독 업로드용 S3 서명 URL 발급 (H-07·H-08·H-09)
+      description: 길이·크기·오늘 업로드 횟수(5)·제재 확인 후 발급.
+      operationId: createReadingUploadUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passageId, durationSec]
+              properties:
+                passageId: { type: integer, format: int64 }
+                durationSec: { type: integer }
+                contentType: { type: string }
+                fileSize: { type: integer }
+      responses:
+        '200': { description: 서명 URL, content: { application/json: { schema: { $ref: '#/components/schemas/UploadUrlResponse' } } } }
+        '400':
+          description: 녹음 길이 초과
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: RECORDING_TOO_LONG, message: "조금만 더 짧게 읽어볼까요?", details: { limitSec: 180 } } } } }
+        '403':
+          description: 제재 중
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: SANCTIONED, message: "제한 기간에는 올릴 수 없어요" } } } }
+        '409':
+          description: 오늘 업로드 5개 소진
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: UPLOAD_DAILY_LIMIT, message: "오늘은 충분히 읽어주셨어요", details: { retryAt: "2026-12-01T00:00:00Z" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /readings:
+    post:
+      tags: [reading]
+      summary: 낭독 제출 → 확인 중, STT·검수 등록 (H-07·A-02)
+      description: 같은 글 1인 1개 공개. S3 업로드 완료 후 호출.
+      operationId: createReading
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passageId, audioKey, durationSec]
+              properties:
+                passageId: { type: integer, format: int64 }
+                audioKey: { type: string }
+                durationSec: { type: integer }
+      responses:
+        '201': { description: 제출됨(REVIEWING), content: { application/json: { schema: { $ref: '#/components/schemas/MyReading' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /readings/feed:
+    get:
+      tags: [reading]
+      summary: 청취 리스트(공개된 낭독) (H-11·H-04·H-13)
+      description: 최신순 + 같은 낭독자 연속 노출 금지 + 내가 신고한 낭독 제외.
+      operationId: getReadingFeed
+      parameters:
+        - { name: category, in: query, required: false, schema: { type: string } }
+        - { name: mood, in: query, required: false, schema: { type: string } }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 청취 피드
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ReadingCard' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /passages/{id}/readings:
+    get:
+      tags: [reading]
+      summary: 같은 글의 다른 목소리 (H-10)
+      operationId: getPassageReadings
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 낭독 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ReadingCard' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /readings/{id}/stream-url:
+    get:
+      tags: [reading]
+      summary: 낭독 재생용 짧은 서명 URL (H-10·S-02)
+      operationId: getReadingStreamUrl
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 재생 URL, content: { application/json: { schema: { $ref: '#/components/schemas/StreamUrlResponse' } } } }
+        '410':
+          description: 회수·삭제·숨김
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: CONTENT_UNAVAILABLE, message: "더 이상 들을 수 없는 목소리예요" } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /readings/{id}/reactions:
+    put:
+      tags: [reading]
+      summary: 낭독 응원 반응 등록·변경 (C-01)
+      operationId: setReadingReaction
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reactionType]
+              properties:
+                reactionType: { type: string, description: GET /reaction-types 코드 }
+      responses:
+        '204': { description: 반영됨 }
+        '410': { description: 숨김·삭제, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [reading]
+      summary: 낭독 응원 반응 취소 (C-01)
+      operationId: cancelReadingReaction
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '204': { description: 취소됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /readings/{id}/bookmark:
+    put:
+      tags: [reading]
+      summary: 낭독 북마크 등록 (Should, H-24)
+      operationId: addReadingBookmark
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 북마크됨, content: { application/json: { schema: { $ref: '#/components/schemas/ReadingBookmarkItem' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [reading]
+      summary: 낭독 북마크 해제 (Should, H-24)
+      operationId: removeReadingBookmark
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '204': { description: 해제됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/reading-bookmarks:
+    get:
+      tags: [reading]
+      summary: 내 낭독 북마크 목록 (Should, H-24)
+      description: "[충돌 조정] 편지 북마크(/users/me/bookmarks)와 분리."
+      operationId: getReadingBookmarks
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 낭독 북마크
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ReadingBookmarkItem' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/readings:
+    get:
+      tags: [reading]
+      summary: 내 낭독 목록(확인 중·공개 중·내림) (P-02)
+      operationId: getMyReadings
+      parameters:
+        - { name: status, in: query, required: false, schema: { $ref: '#/components/schemas/ReadingStatus' } }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 내 낭독
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/MyReading' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/readings/{id}:
+    get:
+      tags: [reading]
+      summary: 내 낭독 상세 + 받은 응원(개수 없이) (P-02·C-01)
+      operationId: getMyReading
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 상세, content: { application/json: { schema: { $ref: '#/components/schemas/MyReading' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [reading]
+      summary: 내 낭독 삭제 (S3+DB) (S-04)
+      operationId: deleteMyReading
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '204': { description: 삭제됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/readings/{id}/withdraw:
+    post:
+      tags: [reading]
+      summary: 낭독 회수(즉시 비공개) (S-04)
+      operationId: withdrawMyReading
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 회수됨, content: { application/json: { schema: { $ref: '#/components/schemas/MyReading' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ============================================================
+  # 개발자 2 — 편지 요청 (6)
+  # ============================================================
+  /letter-requests/examples:
+    get:
+      tags: [letter-requests]
+      summary: 듣고 싶은 문구 예시 칩 (L-02·A-10)
+      operationId: getLetterRequestExamples
+      responses:
+        '200':
+          description: 예시 칩 목록
+          content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/ExampleChip' } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letter-requests/check:
+    post:
+      tags: [letter-requests]
+      summary: 보내기 전 금지어·피싱 미리 확인 (L-02·A-08)
+      operationId: checkLetterRequest
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LetterRequestCheckRequest' } } }
+      responses:
+        '200':
+          description: 검사 결과
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [blocked]
+                properties:
+                  blocked: { type: boolean }
+                  reasonType: { type: string, nullable: true, enum: [WORD, PHISHING] }
+        '400': { description: 글자 수 초과, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: TEXT_TOO_LONG, message: "글자 수를 확인해 주세요", details: { maxTitle: 10, maxContent: 50 } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letter-requests:
+    post:
+      tags: [letter-requests]
+      summary: 편지 요청 제출 → 확인 중 (L-02·A-01)
+      operationId: createLetterRequest
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LetterRequestCreateRequest' } } }
+      responses:
+        '201': { description: 제출됨(REVIEWING), content: { application/json: { schema: { $ref: '#/components/schemas/MyLetterRequest' } } } }
+        '400': { description: 글자 수 초과, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: TEXT_TOO_LONG, message: "글자 수를 확인해 주세요", details: { maxTitle: 10, maxContent: 50 } } } } } }
+        '403': { description: 제재 중, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: SANCTIONED, message: "제한 기간에는 요청할 수 없어요", details: { releaseAt: "2026-12-04T00:00:00Z" } } } } } }
+        '409': { description: 24시간 쿨다운, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: REQUEST_COOLDOWN, message: "잠시 뒤에 다시 요청할 수 있어요", details: { retryAt: "2026-11-28T09:00:00Z" } } } } } }
+        '422': { description: 금지어·피싱, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: TEXT_BLOCKED, message: "이 내용은 보낼 수 없어요", details: { reasonType: PHISHING } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [letter-requests]
+      summary: 읽어줄 편지 목록(마감 임박 + 오래된 순) (L-03)
+      description: 본인·신고 요청 제외. closingSoon은 마감 6h 이내(D-13) 강조 묶음.
+      operationId: getOpenLetterRequests
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 읽어줄 요청 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  closingSoon: { type: array, items: { $ref: '#/components/schemas/OpenLetterRequestCard' } }
+                  items: { type: array, items: { $ref: '#/components/schemas/OpenLetterRequestCard' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letter-requests/{id}:
+    get:
+      tags: [letter-requests]
+      summary: 요청 상세 (L-03·L-04)
+      operationId: getLetterRequest
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 상세, content: { application/json: { schema: { $ref: '#/components/schemas/OpenLetterRequestCard' } } } }
+        '410': { description: 마감·삭제, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: REQUEST_CLOSED, message: "마감된 요청이에요" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/letter-requests:
+    get:
+      tags: [letter-requests]
+      summary: 내 요청 상태 (L-02·L-09)
+      operationId: getMyLetterRequests
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 내 요청 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/MyLetterRequest' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ============================================================
+  # 개발자 2 — 편지 보내기·우체통·북마크 (11)
+  # ============================================================
+  /stamps:
+    get:
+      tags: [letters]
+      summary: 우표 목록 (L-05·A-07)
+      operationId: getStamps
+      responses:
+        '200': { description: 우표 목록, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Stamp' } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letters/upload-url:
+    post:
+      tags: [letters]
+      summary: 편지 업로드용 S3 서명 URL 발급 (L-04)
+      description: 30초·하루 10통·게시 중·제재 확인 후 발급.
+      operationId: createLetterUploadUrl
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LetterUploadUrlRequest' } } }
+      responses:
+        '200': { description: 서명 URL, content: { application/json: { schema: { $ref: '#/components/schemas/UploadUrlResponse' } } } }
+        '400': { description: 녹음 길이 초과, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: RECORDING_TOO_LONG, message: "녹음이 너무 길어요", details: { limitSec: 30 } } } } } }
+        '403': { description: 제재 중, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: SANCTIONED, message: "제한 기간에는 편지를 보낼 수 없어요", details: { releaseAt: "2026-12-04T00:00:00Z" } } } } } }
+        '409':
+          description: 하루 10통 소진 또는 마감된 요청
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              examples:
+                dailyLimit: { value: { error: { code: LETTER_DAILY_LIMIT, message: "오늘은 충분히 보내주셨어요", details: { retryAt: "2026-11-28T00:00:00Z" } } } }
+                closed:     { value: { error: { code: REQUEST_CLOSED, message: "마감된 요청이에요" } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letters:
+    post:
+      tags: [letters]
+      summary: 편지 제출(음성+요청+우표) → 확인 중 (L-04·L-05·A-02)
+      description: 우표 필수. 제출 시각 ≤ 요청 마감 시각이면 마감 후 승인돼도 전달(D-11).
+      operationId: createLetter
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LetterCreateRequest' } } }
+      responses:
+        '201': { description: 제출됨(REVIEWING), content: { application/json: { schema: { $ref: '#/components/schemas/SentLetter' } } } }
+        '400': { description: 우표 미선택, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: STAMP_REQUIRED, message: "우표를 골라 붙여주세요" } } } } }
+        '409': { description: 마감된 요청, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: REQUEST_CLOSED, message: "마감된 요청이에요" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /mailbox:
+    get:
+      tags: [letters]
+      summary: 우체통(안 읽은 수 + 받은 편지) (L-01·L-06)
+      operationId: getMailbox
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 우체통
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  unreadCount: { type: integer }
+                  items: { type: array, items: { $ref: '#/components/schemas/MailboxItem' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letters/{id}/open:
+    post:
+      tags: [letters]
+      summary: 편지 처음 열기 → 24h 시작 + 재생 URL (L-06)
+      operationId: openLetter
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 열람, content: { application/json: { schema: { $ref: '#/components/schemas/LetterOpenResponse' } } } }
+        '410':
+          description: 만료·삭제
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              examples:
+                expired: { value: { error: { code: LETTER_EXPIRED, message: "사라진 편지예요" } } }
+                unavailable: { value: { error: { code: CONTENT_UNAVAILABLE, message: "더 이상 들을 수 없는 편지예요" } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letters/{id}/stream-url:
+    get:
+      tags: [letters]
+      summary: 편지 다시 듣기 서명 URL (L-06·L-10)
+      operationId: getLetterStreamUrl
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '200': { description: 재생 URL, content: { application/json: { schema: { $ref: '#/components/schemas/StreamUrlResponse' } } } }
+        '410': { description: 만료·삭제, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: LETTER_EXPIRED, message: "사라진 편지예요" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letters/{id}/reactions:
+    put:
+      tags: [letters]
+      summary: 받은 편지 응원 반응 등록·변경 (C-01)
+      description: "[충돌 조정] 낭독과 통일: POST→PUT. 사용자당 1개(변경 가능)."
+      operationId: setLetterReaction
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reactionType]
+              properties:
+                reactionType: { type: string, description: GET /reaction-types 코드 }
+      responses:
+        '204': { description: 반영됨 }
+        '410': { description: 숨김·삭제, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: CONTENT_UNAVAILABLE, message: "더 이상 들을 수 없는 편지예요" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [letters]
+      summary: 받은 편지 응원 반응 취소 (C-01)
+      operationId: cancelLetterReaction
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '204': { description: 취소됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/sent-letters:
+    get:
+      tags: [letters]
+      summary: 보낸 편지(상태 + 상대 반응, 읽음 없음) (L-08)
+      operationId: getSentLetters
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 보낸 편지
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/SentLetter' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/sent-letters/{id}:
+    delete:
+      tags: [letters]
+      summary: 보낸 편지 회수·삭제 (S-04)
+      operationId: deleteSentLetter
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '204': { description: 삭제됨 }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users/me/bookmarks:
+    get:
+      tags: [letters]
+      summary: 편지 북마크 모음(받은+보낸, 최신순) (L-10)
+      description: "[충돌 조정] 낭독 북마크(/users/me/reading-bookmarks)와 분리."
+      operationId: getLetterBookmarks
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 편지 북마크
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/BookmarkItem' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /letters/{id}/bookmark:
+    put:
+      tags: [letters]
+      summary: 편지 북마크 등록(합산 최대 30) (L-10)
+      description: 30개 가득이면 409 BOOKMARK_FULL + oldest. replaceOldest=true 재요청 시 가장 오래된 1개 교체.
+      operationId: addLetterBookmark
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                replaceOldest: { type: boolean, default: false }
+      responses:
+        '200': { description: 북마크됨, content: { application/json: { schema: { $ref: '#/components/schemas/BookmarkItem' } } } }
+        '409':
+          description: 북마크 30개 가득
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example:
+                error:
+                  code: BOOKMARK_FULL
+                  message: "가장 오래된 북마크 1개가 삭제돼요"
+                  details:
+                    oldestBookmark: { id: "a1b2c3d4-0000-0000-0000-000000000000", requestTitle: "오늘 하루", direction: RECEIVED }
+        '410': { description: 숨김·삭제, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: CONTENT_UNAVAILABLE, message: "더 이상 들을 수 없는 편지예요" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      tags: [letters]
+      summary: 편지 북마크 해제 (L-10)
+      operationId: removeLetterBookmark
+      parameters: [ { $ref: '#/components/parameters/PublicId' } ]
+      responses:
+        '204': { description: 해제됨 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ============================================================
+  # 공용 — 신고·반응 (3)
+  # ============================================================
+  /reaction-types:
+    get:
+      tags: [moderation-shared]
+      summary: 긍정 반응 목록 (C-01)
+      operationId: getReactionTypes
+      responses:
+        '200': { description: 반응 종류, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/ReactionType' } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /report-reasons:
+    get:
+      tags: [moderation-shared]
+      summary: 신고 사유 목록 (S-03)
+      operationId: getReportReasons
+      responses:
+        '200': { description: 신고 사유, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/ReportReason' } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /reports:
+    post:
+      tags: [moderation-shared]
+      summary: 낭독·편지 신고 → 신고자에게만 숨김 (S-03·A-03)
+      operationId: createReport
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReportCreateRequest' } } }
+      responses:
+        '201':
+          description: 접수
+          content: { application/json: { schema: { type: object, properties: { reportId: { type: integer, format: int64 }, hiddenForReporter: { type: boolean } } } } }
+        '409': { description: 중복 신고, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: ALREADY_REPORTED, message: "이미 신고한 대상이에요" } } } } }
+        '410': { description: 숨김·삭제, content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' }, example: { error: { code: CONTENT_UNAVAILABLE, message: "대상을 찾을 수 없어요" } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+# ================================================================
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+
+  parameters:
+    PublicId:
+      name: id
+      in: path
+      required: true
+      description: 자원의 public_id (UUID)
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, default: 20, minimum: 1, maximum: 50 }
+
+  responses:
+    Unauthorized:
+      description: 로그인 토큰 만료·누락
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { error: { code: AUTH_EXPIRED, message: "다시 로그인해 주세요" } }
+    NotFound:
+      description: 대상 없음
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { error: { code: CONTENT_UNAVAILABLE, message: "대상을 찾을 수 없어요" } }
+
+  schemas:
+    # ---------- 공통 ----------
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                [AUTH_EXPIRED, CONSENT_REQUIRED, NICKNAME_BANNED, NICKNAME_DUPLICATE,
+                 SANCTIONED, UPDATE_REQUIRED, SERVER_ERROR, UPLOAD_DAILY_LIMIT,
+                 TEXT_TOO_LONG, TEXT_BLOCKED, REQUEST_COOLDOWN, REQUEST_CLOSED,
+                 RECORDING_TOO_LONG, LETTER_DAILY_LIMIT, STAMP_REQUIRED,
+                 LETTER_EXPIRED, BOOKMARK_FULL, CONTENT_UNAVAILABLE, ALREADY_REPORTED]
+            message: { type: string }
+            details: { type: object, nullable: true, additionalProperties: true }
+    PageMeta:
+      type: object
+      properties:
+        nextCursor: { type: string, nullable: true }
+    CodeLabel:
+      type: object
+      properties:
+        code: { type: string }
+        label: { type: string }
+    StreamUrlResponse:
+      type: object
+      properties:
+        streamUrl: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+    UploadUrlResponse:
+      type: object
+      properties:
+        uploadUrl: { type: string, format: uri, description: S3 PUT 서명 URL(유효 15분) }
+        audioKey: { type: string }
+        method: { type: string, example: PUT }
+        headers: { type: object, additionalProperties: { type: string } }
+        expiresAt: { type: string, format: date-time }
+
+    # ---------- 개발자 1: 인증·회원 (초안) ----------
+    Tokens:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+    AuthResult:
+      allOf:
+        - $ref: '#/components/schemas/Tokens'
+        - type: object
+          properties:
+            next: { type: string, enum: [CONSENT, PROFILE, HOME], description: 앱이 이동할 다음 화면 }
+            isNew: { type: boolean }
+    Policy:
+      type: object
+      properties:
+        type: { type: string, enum: [TERMS, PRIVACY, MARKETING] }
+        version: { type: string }
+        title: { type: string }
+        content: { type: string }
+        isRequired: { type: boolean }
+        effectiveAt: { type: string, format: date-time }
+    ConsentRequest:
+      type: object
+      required: [over14, consents]
+      properties:
+        over14: { type: boolean }
+        consents:
+          type: array
+          items:
+            type: object
+            required: [type, version, agreed]
+            properties:
+              type: { type: string, enum: [TERMS, PRIVACY, MARKETING] }
+              version: { type: string }
+              agreed: { type: boolean }
+    Me:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        nickname: { type: string, nullable: true }
+        avatarCode: { type: string, nullable: true }
+        joinedDays: { type: integer, description: 함께한 지 n일째 }
+        profileCompleted: { type: boolean }
+        sanctionedUntil: { type: string, format: date-time, nullable: true, description: 업로드 제한 해제 일시 }
+        remainingUploads: { type: integer, description: 오늘 남은 낭독 업로드(5 중) }
+        remainingLetters: { type: integer, description: 오늘 남은 편지 보내기(10 중) }
+        nextRequestAvailableAt: { type: string, format: date-time, nullable: true, description: 다음 편지 요청 가능 시각 }
+    NotificationSettings:
+      type: object
+      properties:
+        reactionEnabled: { type: boolean }
+        letterEnabled: { type: boolean }
+        noticeEnabled: { type: boolean }
+
+    # ---------- 개발자 1: 낭독 (초안) ----------
+    ReadingStatus:
+      type: string
+      enum: [REVIEWING, PUBLISHED, REJECTED, WITHDRAWN]
+    Passage:
+      type: object
+      properties:
+        id: { type: integer, format: int64, description: 공개 카탈로그(내부 정수) }
+        text: { type: string }
+        category: { type: string }
+        mood: { type: string, nullable: true }
+        source: { type: string, description: 작가·작품·출처 }
+        charCount: { type: integer }
+        estimatedSec: { type: integer }
+        maxRecordSec: { type: integer }
+    ReadingCard:
+      type: object
+      description: 청취 피드·같은 글 다른 목소리 카드 (수치 미노출 C-09)
+      properties:
+        id: { type: string, format: uuid }
+        passageId: { type: integer, format: int64 }
+        passageText: { type: string }
+        source: { type: string }
+        nickname: { type: string }
+        avatarCode: { type: string, nullable: true }
+        durationSec: { type: integer }
+        createdAt: { type: string, format: date-time }
+        isMine: { type: boolean }
+        bookmarked: { type: boolean }
+        myReaction: { type: string, nullable: true, description: 내가 보낸 반응 코드 }
+    MyReading:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        passageId: { type: integer, format: int64 }
+        passageText: { type: string }
+        status: { $ref: '#/components/schemas/ReadingStatus' }
+        durationSec: { type: integer }
+        rejectReasonCode: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        publishedAt: { type: string, format: date-time, nullable: true }
+    ReadingBookmarkItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid, description: 낭독 public_id }
+        passageText: { type: string }
+        nickname: { type: string }
+        bookmarkedAt: { type: string, format: date-time }
+
+    # ---------- 개발자 2: 편지 ----------
+    ExampleChip:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string, example: "오늘 하루 수고했어요" }
+    LetterRequestCheckRequest:
+      type: object
+      required: [title, content]
+      properties:
+        title: { type: string, maxLength: 10 }
+        content: { type: string, maxLength: 50 }
+    LetterRequestCreateRequest:
+      type: object
+      required: [title, content]
+      properties:
+        title: { type: string, maxLength: 10 }
+        content: { type: string, maxLength: 50 }
+    LetterRequestStatus:
+      type: string
+      enum: [REVIEWING, PUBLISHED, REJECTED, CLOSING, CLOSED, EXPIRED]
+      description: CLOSING 마감 보류 · CLOSED 1통+ 마감 · EXPIRED 0통 삭제(L-09)
+    OpenLetterRequestCard:
+      type: object
+      description: 읽어줄 요청 (요청자 익명)
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        content: { type: string }
+        expiresAt: { type: string, format: date-time }
+        closingSoon: { type: boolean }
+    MyLetterRequest:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        content: { type: string }
+        status: { $ref: '#/components/schemas/LetterRequestStatus' }
+        publishedAt: { type: string, format: date-time, nullable: true }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        rejectReason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    Stamp:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        imageUrl: { type: string, format: uri }
+        sortOrder: { type: integer }
+    LetterUploadUrlRequest:
+      type: object
+      required: [requestId, durationSec]
+      properties:
+        requestId: { type: string, format: uuid }
+        durationSec: { type: integer, maximum: 30 }
+        contentType: { type: string, example: "audio/mp4" }
+        fileSize: { type: integer }
+    LetterCreateRequest:
+      type: object
+      required: [requestId, audioKey, stampId, durationSec]
+      properties:
+        requestId: { type: string, format: uuid }
+        audioKey: { type: string }
+        stampId: { type: string, format: uuid }
+        durationSec: { type: integer, maximum: 30 }
+    LetterStatus:
+      type: string
+      enum: [REVIEWING, PUBLISHED, REJECTED, WITHDRAWN]
+      description: PUBLISHED=전달됨
+    SentLetter:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        requestTitle: { type: string }
+        status: { $ref: '#/components/schemas/LetterStatus' }
+        stampImageUrl: { type: string, format: uri }
+        reaction: { type: string, nullable: true, description: 상대 반응 코드(개수 아님) }
+        submittedAt: { type: string, format: date-time }
+        deliveredAt: { type: string, format: date-time, nullable: true }
+    MailboxItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        requestTitle: { type: string }
+        stampImageUrl: { type: string, format: uri }
+        isRead: { type: boolean }
+        receivedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        bookmarked: { type: boolean }
+        reaction: { type: string, nullable: true }
+    LetterOpenResponse:
+      type: object
+      properties:
+        streamUrl: { type: string, format: uri }
+        streamUrlExpiresAt: { type: string, format: date-time }
+        openedAt: { type: string, format: date-time }
+        mailboxExpiresAt: { type: string, format: date-time, description: openedAt + 24h }
+    BookmarkDirection:
+      type: string
+      enum: [RECEIVED, SENT]
+    BookmarkItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        direction: { $ref: '#/components/schemas/BookmarkDirection' }
+        requestTitle: { type: string }
+        stampImageUrl: { type: string, format: uri }
+        bookmarkedAt: { type: string, format: date-time }
+
+    # ---------- 공용 ----------
+    ReactionType:
+      type: object
+      properties:
+        code: { type: string, example: WARM }
+        label: { type: string, example: "목소리가 따뜻해요" }
+        emoji: { type: string, nullable: true }
+        sortOrder: { type: integer }
+    ReportReason:
+      type: object
+      properties:
+        code: { type: string, example: PERSONAL_INFO }
+        label: { type: string, example: "개인정보·연락처 노출" }
+        severity: { type: integer }
+    ReportCreateRequest:
+      type: object
+      required: [targetType, targetId, reasonCode]
+      properties:
+        targetType: { type: string, enum: [READING, LETTER] }
+        targetId: { type: string, format: uuid }
+        reasonCode: { type: string }

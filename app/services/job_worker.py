@@ -52,9 +52,15 @@ def _deliver_push(db: Session, payload: dict) -> None:
     if user_id <= 0:
         raise ValueError("FCM job has no userId")
     push_type = str(payload.get("type", "NOTICE"))
+    letter_events = {
+        "REPLY_ARRIVED", "REQUEST_COMPLETED", "REQUEST_PUBLISHED", "REQUEST_REJECTED",
+        "REQUEST_EXPIRING", "LETTER_ARRIVED", "LETTER_DELIVERED", "LETTER_REJECTED",
+        "BURN_WARNING", "MAILBOX_FULL_WARNING",
+    }
+    reaction_events = {"READING_PUBLISHED", "READING_REJECTED", "READING_REACTED", "LETTER_REACTED"}
     preference_name = (
-        "letter_enabled" if push_type.startswith(("LETTER", "BURN"))
-        else "reaction_enabled" if "REACTION" in push_type
+        "letter_enabled" if push_type in letter_events
+        else "reaction_enabled" if push_type in reaction_events
         else "notice_enabled"
     )
     preferences = db.get(NotificationSettings, user_id)
@@ -70,10 +76,22 @@ def _deliver_push(db: Session, payload: dict) -> None:
     title, body = {
         "LETTER_ARRIVED": ("새 편지가 도착했어요", "우체통을 확인해 주세요."),
         "BURN_WARNING": ("편지가 곧 사라져요", "읽지 않은 편지를 확인해 주세요."),
+        "MAILBOX_FULL_WARNING": ("편지가 곧 사라져요", "읽지 않은 편지를 확인해 주세요."),
+        "REPLY_ARRIVED": ("답장이 도착했어요", "내 요청에 음성 편지가 도착했어요."),
+        "REQUEST_COMPLETED": ("답장을 모두 받았어요", "요청에 답장 3명이 모두 도착했어요."),
+        "REQUEST_PUBLISHED": ("요청이 올라갔어요", "편지 요청이 공개됐어요."),
+        "REQUEST_REJECTED": ("요청을 올리지 못했어요", "이 문구는 올릴 수 없어요."),
+        "REQUEST_EXPIRING": ("곧 마감돼요", "곧 마감되는 내 요청이 있어요."),
         "LETTER_DELIVERED": ("편지를 전달했어요", "마음이 도착했는지 확인해 보세요."),
+        "LETTER_REJECTED": ("편지를 전달하지 못했어요", "보낸 편지를 전달할 수 없어요."),
         "READING_PUBLISHED": ("낭독이 공개됐어요", "내 목소리를 들어보세요."),
         "READING_REJECTED": ("낭독 검수가 완료됐어요", "검수 결과를 확인해 주세요."),
+        "READING_REACTED": ("응원이 도착했어요", "누군가 응원을 보냈어요."),
+        "LETTER_REACTED": ("응원이 도착했어요", "보낸 편지에 응원이 도착했어요."),
+        "SANCTION": ("이용 안내", "올리기가 잠시 제한돼요."),
     }.get(push_type, ("토독 알림", "새로운 소식이 있어요."))
+    title = str(payload.get("title") or title)
+    body = str(payload.get("message") or body)
     data = {key: str(value) for key, value in payload.items() if value is not None}
     for token in tokens:
         try:
@@ -105,8 +123,8 @@ def _process(db: Session, job: JobQueue) -> None:
     payload = job.payload or {}
     if job.job_type == "FCM_SEND":
         _deliver_push(db, payload)
-    elif job.job_type in {"S3_DELETE", "S3_CLEANUP"} and payload.get("audio_key"):
-        storage.delete_audio(str(payload["audio_key"]))
+    elif job.job_type in {"S3_DELETE", "S3_CLEANUP"} and (payload.get("audio_key") or payload.get("key")):
+        storage.delete_audio(str(payload.get("audio_key") or payload.get("key")))
     elif job.job_type == "KAKAO_UNLINK":
         _unlink_kakao(int(payload["kakaoId"]))
         enqueue_job(db, "WITHDRAW_RETRY", {"userId": int(payload["userId"]), "source": "USER_REQUEST"})
@@ -162,7 +180,11 @@ def _completed_deletions(db: Session) -> set[str]:
     values = db.query(JobQueue.payload).filter(
         JobQueue.job_type == "S3_DELETE", JobQueue.status.in_(("PENDING", "RUNNING", "DONE"))
     ).all()
-    return {item[0].get("audio_key") for item in values if isinstance(item[0], dict) and item[0].get("audio_key")}
+    return {
+        item[0].get("audio_key") or item[0].get("key")
+        for item in values
+        if isinstance(item[0], dict) and (item[0].get("audio_key") or item[0].get("key"))
+    }
 
 
 def run_daily_s3_cleanup(db: Session) -> int:

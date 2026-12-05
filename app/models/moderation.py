@@ -1,11 +1,13 @@
 # 신고 · 제재 · 금지어 · 검수 큐 모델 (개발자 2)
 # 다형 참조는 (target_type, target_id) 패턴(D-6), DB FK 없이 앱 레벨 무결성.
 
+import uuid
+
 from sqlalchemy import (
     BigInteger, Column, String, Boolean, DateTime, Text,
     ForeignKey, UniqueConstraint, func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.database import Base
 
@@ -17,10 +19,12 @@ class Report(Base):
     )
 
     id = Column(BigInteger, primary_key=True, index=True)
+    public_id = Column(UUID(as_uuid=True), unique=True, nullable=False, default=uuid.uuid4)  # B-12 reportId(UUID)
     reporter_id = Column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
-    target_type = Column(String(8), nullable=False)   # READING / LETTER
+    target_type = Column(String(8), nullable=False)   # READING / LETTER / REQUEST(B-12)
     target_id = Column(BigInteger, nullable=False)
     reason_code = Column(String(32), nullable=False)
+    detail = Column(String(100), nullable=True)        # B-12 신고 상세(ETC 자유 입력, 앱 ≤60자)
     status = Column(String(10), nullable=False, default="PENDING")   # PENDING / RESOLVED
     resolution = Column(String(10), nullable=True)                   # NO_ISSUE / ACTIONED
     resolved_by = Column(BigInteger, nullable=True)
