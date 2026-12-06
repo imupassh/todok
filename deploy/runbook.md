@@ -43,14 +43,15 @@ cd todok
 cp .env.example .env
 nano .env
 ```
-최소 설정:
-- `JWT_SECRET` → **반드시 임의의 긴 값으로 변경**
-- 카카오 실연동: `KAKAO_MOCK=false` + `KAKAO_REST_API_KEY`, `KAKAO_ADMIN_KEY`
-- S3 업로드: `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
-- STT 실연동: `RTZR_MOCK=false` + `RTZR_API_KEY` (준비 전이면 `true` 유지)
+최소 설정(변수명은 `.env.example`·코드와 동일해야 함):
+- `JWT_SECRET_KEY` → **반드시 임의의 긴 값으로 변경**(예: `openssl rand -hex 32`)
+- 카카오 실연동: `KAKAO_AUTH_MODE=real` + `KAKAO_REST_API_KEY`, `KAKAO_ADMIN_KEY`, `KAKAO_APP_ID` (준비 전이면 `mock` 유지)
+- S3 업로드: `S3_MOCK=false` + `S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
+- STT 실연동: `RTZR_MOCK=false` + `RTZR_CLIENT_ID`, `RTZR_CLIENT_SECRET` (준비 전이면 `true` 유지)
+- 푸시 실연동: `FCM_MOCK=false` + `FCM_CREDENTIALS_JSON` (준비 전이면 `true` 유지)
 
 > `DATABASE_URL`은 compose가 자동 주입하므로 .env에서 비워둬도 됨(컨테이너 내부 postgres 사용).
-> 외부 RDS를 쓰려면 compose의 `app.environment.DATABASE_URL`을 RDS 주소로 교체.
+> 외부 RDS를 쓰려면 .env의 `DATABASE_URL`을 RDS 주소로 지정(compose가 그 값을 우선 사용).
 
 ## 4. 기동
 
