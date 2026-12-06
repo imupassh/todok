@@ -1,6 +1,8 @@
 from datetime import datetime, time, timedelta, timezone
 from enum import Enum
 import re
+import os
+import secrets
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
@@ -40,12 +42,26 @@ class ProfileBody(BaseModel):
     avatarCode: str | None = None
 
 
+class InviteCodeBody(BaseModel):
+    inviteCode: str
+
+
 _NICKNAME_RE = re.compile(r"^[가-힣A-Za-z0-9]{2,10}$")
 _AVATAR_CODES = {"CREAM", "CORAL", "YELLOW", "GREEN", "GRAY"}
 
 
 def _valid_nickname(value: str) -> bool:
     return bool(_NICKNAME_RE.fullmatch(value))
+
+
+def _valid_institution_invite_code(value: str) -> bool:
+    if not value or len(value) > 12:
+        return False
+    configured = [
+        item.strip() for item in os.getenv("INSTITUTION_INVITE_CODES", "").split(",")
+        if item.strip()
+    ]
+    return any(secrets.compare_digest(value, candidate) for candidate in configured)
 
 
 @router.get("/policies/{type}")
@@ -99,6 +115,20 @@ def save_consents(
     user.over14_confirmed_at = datetime.now(timezone.utc)
     db.commit()
     response.status_code = 204
+
+
+@router.post("/users/me/invite-code", status_code=204)
+def register_institution_invite_code(
+    body: InviteCodeBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not _valid_institution_invite_code(body.inviteCode):
+        raise ApiError("CONTENT_UNAVAILABLE", "초대 코드를 확인할 수 없습니다.", status=404)
+    if user.invite_code_registered_at is None:
+        user.invite_code_registered_at = datetime.now(timezone.utc)
+        db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/nicknames/availability")

@@ -16,6 +16,7 @@ class RouteSurfaceTests(unittest.TestCase):
             "/api/v1/auth/kakao/unlink": {"post"},
             "/api/v1/policies/{type}": {"get"},
             "/api/v1/users/me/consents": {"post"},
+            "/api/v1/users/me/invite-code": {"post"},
             "/api/v1/nicknames/availability": {"get"},
             "/api/v1/users/me/profile": {"patch"},
             "/api/v1/users/me": {"get", "delete"},
@@ -86,13 +87,19 @@ class RouteSurfaceTests(unittest.TestCase):
             self.assertIn("difficulty", {item["name"] for item in parameters})
 
     def test_nickname_contract_validation(self):
-        from app.routers.users import _valid_nickname
+        from unittest.mock import patch
+
+        from app.routers.users import _valid_institution_invite_code, _valid_nickname
 
         self.assertTrue(_valid_nickname("토독123"))
         self.assertTrue(_valid_nickname("Todok12"))
         self.assertFalse(_valid_nickname("A"))
         self.assertFalse(_valid_nickname("두 글자"))
         self.assertFalse(_valid_nickname("user_name"))
+        with patch.dict("os.environ", {"INSTITUTION_INVITE_CODES": "TODOK12,ORG-9"}):
+            self.assertTrue(_valid_institution_invite_code("TODOK12"))
+            self.assertFalse(_valid_institution_invite_code("TODOK13"))
+            self.assertFalse(_valid_institution_invite_code("X" * 13))
 
 
 if __name__ == "__main__":
