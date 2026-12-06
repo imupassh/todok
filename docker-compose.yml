@@ -1,0 +1,54 @@
+# 개발 서버용 구성: PostgreSQL + 앱. EC2 등 단일 VM에서 그대로 사용 가능.
+# 실제 운영 값(JWT_SECRET_KEY, S3/카카오/RTZR/FCM 키 등)은 .env로 주입하고 커밋하지 않는다.
+# 변수명은 .env.example 과 반드시 일치시킨다(코드가 읽는 이름).
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: todok
+      POSTGRES_PASSWORD: todok
+      POSTGRES_DB: todok
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U todok -d todok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # compose 내부 postgres 사용(외부 RDS면 .env의 DATABASE_URL로 덮어씀)
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://todok:todok@db:5432/todok}
+      APP_ENV: ${APP_ENV:-development}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-prod}
+      # 키 미확보 단계에서는 Mock으로 기동 (개발자 1 실연동 전)
+      KAKAO_AUTH_MODE: ${KAKAO_AUTH_MODE:-mock}
+      S3_MOCK: ${S3_MOCK:-true}
+      RTZR_MOCK: ${RTZR_MOCK:-true}
+      FCM_MOCK: ${FCM_MOCK:-true}
+      # 마감 임박/마감 처리 등 백그라운드 작업 실행
+      ENABLE_BACKGROUND_WORKERS: ${ENABLE_BACKGROUND_WORKERS:-true}
+      BACKGROUND_WORKER_INTERVAL_SECONDS: ${BACKGROUND_WORKER_INTERVAL_SECONDS:-5}
+      # 최초 1회 시드 (멱등)
+      RUN_SEED: ${RUN_SEED:-true}
+      # 실제 키가 필요하면 아래를 .env로 주입(없으면 빈 값 → Mock 유지)
+      KAKAO_APP_ID: ${KAKAO_APP_ID:-}
+      KAKAO_ADMIN_KEY: ${KAKAO_ADMIN_KEY:-}
+      KAKAO_REST_API_KEY: ${KAKAO_REST_API_KEY:-}
+      RTZR_CLIENT_ID: ${RTZR_CLIENT_ID:-}
+      RTZR_CLIENT_SECRET: ${RTZR_CLIENT_SECRET:-}
+      FCM_CREDENTIALS_JSON: ${FCM_CREDENTIALS_JSON:-}
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      S3_BUCKET: ${S3_BUCKET:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:

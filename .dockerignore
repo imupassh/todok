@@ -1,0 +1,12 @@
+.git
+.gitignore
+.venv*
+**/__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+scratchpad/
+.pytest_cache/
+*.md
+docs/
