@@ -11,6 +11,18 @@ from sqlalchemy.orm import Session
 
 from app.services import settings as settings_svc
 
+PASSAGE_DIFFICULTIES = ("EASY", "NORMAL", "HARD")
+PASSAGE_CATEGORIES = ("QUOTE", "POEM", "STORY")
+
+
+def difficulty_for_text(text: str) -> str:
+    """Default difficulty recommendation by passage length; admins may override it."""
+    size = char_count(text or "")
+    if size <= 80:
+        return "EASY"
+    if size <= 160:
+        return "NORMAL"
+    return "HARD"
 
 def char_count(text: str) -> int:
     # 공백 제외 글자 수 (낭독 길이 추정 기준)

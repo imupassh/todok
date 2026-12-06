@@ -15,8 +15,11 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.models import Letter, LetterBookmark, LetterRequest, ReviewQueue
+from app.models import Letter, LetterBookmark, LetterRequest, Reading, ReviewQueue
 from app.services import delivery, notifications, settings as settings_svc
+from app.services.readings import archive_previous_published_readings
+
+READING_REJECTION_CODES = {"NOISE", "INAUDIBLE", "NOT_MATCHING", "OFFENSIVE", "PERSONAL_INFO", "ETC"}
 
 
 def _load_pending(db: Session, review_id: int) -> ReviewQueue:
@@ -58,13 +61,19 @@ def approve(db: Session, review_id: int, admin_id: int) -> ReviewQueue:
             notifications.enqueue_push(db, letter.sender_id, "LETTER_DELIVERED",
                                        {"letterId": str(letter.public_id)})
     elif item.target_type == "READING":
-        db.execute(
-            text("UPDATE readings SET status='PUBLISHED', published_at=:now WHERE id=:id"),
-            {"now": now, "id": item.target_id},
-        )
-        owner = _target_owner_reading(db, item.target_id)
-        if owner is not None:
-            notifications.enqueue_push(db, owner, "READING_PUBLISHED", None)
+        reading = db.get(Reading, item.target_id)
+        if reading is None:
+            raise AppError("CONTENT_UNAVAILABLE", "검수할 낭독을 찾을 수 없어요")
+        if reading.deleted_at is not None:
+            raise AppError("CONTENT_UNAVAILABLE", "삭제된 낭독은 공개할 수 없어요")
+        archive_previous_published_readings(db, reading)
+        if reading is not None:
+            reading.status = "PUBLISHED"
+            reading.is_hidden = False
+            reading.published_at = now
+            notifications.enqueue_push(
+                db, reading.user_id, "READING_PUBLISHED", {"readingId": str(reading.public_id)}
+            )
 
     item.status = "APPROVED"
     item.decided_by = admin_id
@@ -77,6 +86,8 @@ def approve(db: Session, review_id: int, admin_id: int) -> ReviewQueue:
 def reject(db: Session, review_id: int, admin_id: int, reason_code: str,
            memo: Optional[str] = None) -> ReviewQueue:
     item = _load_pending(db, review_id)
+    if item.target_type == "READING" and reason_code not in READING_REJECTION_CODES:
+        raise AppError("INVALID_FORMAT", "낭독 반려 사유 코드가 올바르지 않아요", status=400)
     now = datetime.now(timezone.utc)
 
     if item.target_type == "REQUEST":

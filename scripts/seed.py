@@ -39,9 +39,9 @@ SETTINGS = [
 ]
 
 PASSAGES = [
-    ("천천히 걸어도 괜찮아요. 오늘의 한 걸음이 내일을 만듭니다.", "명언", "위로", "토독 개발용 창작 예문"),
-    ("마음이 복잡한 날에는 숨을 고르는 것만으로도 충분해요.", "짧은 글", "평온", "토독 개발용 창작 예문"),
-    ("누군가의 속도와 비교하지 않고 나의 리듬을 지켜도 괜찮습니다.", "짧은 글", "격려", "토독 개발용 창작 예문"),
+    ("천천히 걸어도 괜찮아요. 오늘의 한 걸음이 내일을 만듭니다.", "QUOTE", "위로", "토독 개발용 창작 예문"),
+    ("마음이 복잡한 날에는 숨을 고르는 것만으로도 충분해요.", "STORY", "평온", "토독 개발용 창작 예문"),
+    ("누군가의 속도와 비교하지 않고 나의 리듬을 지켜도 괜찮습니다.", "STORY", "격려", "토독 개발용 창작 예문"),
 ]
 
 # 임시 약관 시드 (PM이 실제 약관으로 /admin/policies/{type} 교체)
@@ -120,7 +120,9 @@ def run() -> None:
             ).scalar_one_or_none()
             if exists is None:
                 db.add(Passage(
+                    title=ptext[:100],
                     text=ptext, category=category, mood=mood,
+                    difficulty=passages_svc.difficulty_for_text(ptext),
                     source=source,
                     max_record_sec=passages_svc.compute_max_record_sec(db, ptext),
                     is_active=True,
@@ -128,6 +130,11 @@ def run() -> None:
             elif not exists.source:
                 # Existing development seeds remain visible only with honest provenance.
                 exists.source = source
+            if exists is not None:
+                exists.title = exists.title or ptext[:100]
+                if exists.category not in passages_svc.PASSAGE_CATEGORIES:
+                    exists.category = category
+                exists.difficulty = exists.difficulty or passages_svc.difficulty_for_text(ptext)
 
         for ptype, version, title, content, required in POLICIES:
             exists = db.execute(

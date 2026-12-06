@@ -47,7 +47,11 @@ class PassageUpsert(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     text: str
     category: str
+    title: Optional[str] = Field(default=None, max_length=100)
     mood: Optional[str] = None
+    difficulty: Optional[str] = Field(default=None, max_length=16)
+    summary: Optional[str] = Field(default=None, max_length=255)
+    cover_image_url: Optional[str] = Field(default=None, alias="coverImageUrl", max_length=2048)
     # Optional additive field: keeps the existing admin contract compatible while
     # allowing the app's required passage provenance to be managed.
     source: Optional[str] = Field(default=None, max_length=255)
