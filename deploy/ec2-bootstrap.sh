@@ -4,6 +4,16 @@
 # (비밀키는 여기 넣지 않는다. .env 는 배포 런북 참고.)
 set -e
 
+# t3.micro(1GB) 등 저메모리에서 Docker 빌드 OOM 방지용 2GB swap
+if [ ! -f /swapfile ]; then
+  echo "[bootstrap] 2GB swap 생성"
+  fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 echo "[bootstrap] apt 업데이트 및 기본 패키지"
 apt-get update
 apt-get install -y ca-certificates curl git gnupg
