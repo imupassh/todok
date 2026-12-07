@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 # code, label, emoji, sortOrder
+# L3 응원반응 바텀시트 디자인 확정본(2026-12-07) 기준.
 REACTION_TYPES = [
-    {"code": "WARM", "label": "목소리가 따뜻해요", "emoji": "🌱", "sortOrder": 1},
-    {"code": "COMFORT", "label": "위로가 됐어요", "emoji": "🤍", "sortOrder": 2},
-    {"code": "THANKS", "label": "고마워요", "emoji": "🙏", "sortOrder": 3},
-    {"code": "CHEER", "label": "응원이 됐어요", "emoji": "✨", "sortOrder": 4},
+    {"code": "WARM", "label": "목소리가 따뜻해요", "emoji": "💗", "sortOrder": 1},
+    {"code": "STRENGTH", "label": "덕분에 힘이 났어요", "emoji": "🔥", "sortOrder": 2},
+    {"code": "SLOW", "label": "천천히 읽어주셔서 좋아요", "emoji": "🐢", "sortOrder": 3},
+    {"code": "REPLAY", "label": "또 듣고 싶어요", "emoji": "🔁", "sortOrder": 4},
 ]
 
 # code, label, severity (클수록 심각)
