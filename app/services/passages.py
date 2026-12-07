@@ -11,26 +11,22 @@ from sqlalchemy.orm import Session
 
 from app.services import settings as settings_svc
 
+PASSAGE_DIFFICULTIES = ("EASY", "NORMAL", "HARD")
+PASSAGE_CATEGORIES = ("QUOTE", "POEM", "STORY")
+
+
+def difficulty_for_text(text: str) -> str:
+    """Default difficulty recommendation by passage length; admins may override it."""
+    size = char_count(text or "")
+    if size <= 80:
+        return "EASY"
+    if size <= 160:
+        return "NORMAL"
+    return "HARD"
 
 def char_count(text: str) -> int:
     # 공백 제외 글자 수 (낭독 길이 추정 기준)
     return len(text.replace(" ", "").replace("\n", ""))
-
-
-# 난이도 코드(프론트 필터 축). 공백 제외 글자 수 기준.
-DIFFICULTY_CODES = ("EASY", "NORMAL", "HARD")
-
-
-def difficulty_for(text: str, db: Session | None = None) -> str:
-    """글자 수로 EASY/NORMAL/HARD 산정. 경계는 settings로 조정 가능."""
-    chars = char_count(text)
-    normal_min = settings_svc.get_int(db, "difficulty_normal_min", 60) if db is not None else 60
-    hard_min = settings_svc.get_int(db, "difficulty_hard_min", 120) if db is not None else 120
-    if chars >= hard_min:
-        return "HARD"
-    if chars >= normal_min:
-        return "NORMAL"
-    return "EASY"
 
 
 def compute_max_record_sec(db: Session, text: str) -> int:

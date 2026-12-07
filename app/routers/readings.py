@@ -12,13 +12,14 @@ from sqlalchemy.orm import Session
 from app.api import ApiError, success
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import NotificationSettings, Passage, PushToken, Reading, Reaction, Report, ReviewQueue, Sanction, SttJob, User
+from app.models import Notification, NotificationSettings, Passage, PushToken, Reading, Reaction, Report, ReviewQueue, Sanction, SttJob, User
 from app.core.pagination import clamp_limit, decode_cursor, decode_feed_cursor, encode_cursor, encode_feed_cursor
 from app.core.timeutil import kst_day_start, kst_next_day_start
 from app.services import reference
 from app.services.sanctions import check_sanction
 from app.services.stt import register_stt_job
-from app.services import passages as passages_svc, settings as settings_svc, storage
+from app.services import notifications, passages as passages_svc, settings as settings_svc, storage
+from app.services.readings import archive_previous_published_readings
 from app.services.storage import (
     build_object_key,
     validate_audio_key,
@@ -26,9 +27,16 @@ from app.services.storage import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["readings"])
-_CATEGORY_LABELS = {"QUOTE": "명언", "POEM": "시", "STORY": "소설"}
-_DIFFICULTY_LABELS = {"EASY": "쉬움", "NORMAL": "보통", "HARD": "어려움"}
 _MOOD_LABELS = {"COURAGE": "용기", "HOPE": "희망", "CALM": "평온"}
+
+
+def _parse_difficulties(value: str | None) -> tuple[str, ...]:
+    if value is None or not value.strip():
+        return ()
+    values = tuple(dict.fromkeys(item.strip().upper() for item in value.split(",") if item.strip()))
+    if not values or any(item not in passages_svc.PASSAGE_DIFFICULTIES for item in values):
+        raise ApiError("INVALID_FORMAT", "difficulty 값은 EASY, NORMAL, HARD 중에서 선택해 주세요.", status=400)
+    return values
 
 
 def _setting_int(db: Session, key: str, default: int) -> int:
@@ -41,16 +49,18 @@ def _source_available():
     return Passage.source.is_not(None) & (func.length(func.trim(Passage.source)) > 0)
 
 
-def _passage_payload(db: Session, p: Passage) -> dict:
+def _passage_payload(p: Passage, chars_per_sec: int, already_uploaded: bool = False) -> dict:
     count = passages_svc.char_count(p.text)
-    chars_per_sec = max(1, settings_svc.get_int(db, "reading_chars_per_sec", 3))
     return {
         "id": p.id,
+        "title": p.title,
         "text": p.text,
         "category": p.category,
-        "title": p.title,
-        "difficulty": p.difficulty or passages_svc.difficulty_for(p.text, db),
         "mood": p.mood,
+        "difficulty": p.difficulty,
+        "summary": p.summary,
+        "coverImageUrl": p.cover_image_url,
+        "alreadyUploaded": already_uploaded,
         "source": p.source,
         "charCount": count,
         "estimatedSec": max(1, ceil(count / chars_per_sec)),
@@ -63,31 +73,21 @@ def get_filters(user: User = Depends(get_current_user), db: Session = Depends(ge
     categories = db.query(Passage.category).filter(
         Passage.is_active.is_(True), _source_available()
     ).distinct().order_by(Passage.category).all()
-    difficulties_present = {
-        value for (value,) in db.query(Passage.difficulty).filter(
-            Passage.is_active.is_(True), _source_available(), Passage.difficulty.is_not(None)
-        ).distinct().all()
-    }
     moods = db.query(Passage.mood).filter(
         Passage.is_active.is_(True), _source_available(), Passage.mood.is_not(None)
     ).distinct().order_by(Passage.mood).all()
     return success({
-        "categories": [{"code": value, "label": _CATEGORY_LABELS.get(value, value)} for (value,) in categories],
-        # 고정 순서(쉬움→보통→어려움)로, 실제 존재하는 난이도만 노출
-        "difficulties": [
-            {"code": code, "label": _DIFFICULTY_LABELS[code]}
-            for code in ("EASY", "NORMAL", "HARD") if code in difficulties_present
-        ],
+        "categories": [{"code": value, "label": value} for (value,) in categories],
         "moods": [{"code": value, "label": _MOOD_LABELS.get(value, value)} for (value,) in moods],
-        "typeTags": [],
+        "difficulties": [{"code": value, "label": value} for value in passages_svc.PASSAGE_DIFFICULTIES],
     })
 
 
 @router.get("/passages")
 def list_passages(
     category: str | None = None,
-    difficulty: str | None = None,
     mood: str | None = None,
+    difficulty: str | None = Query(default=None, description="쉼표로 구분한 난이도 코드"),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
     user: User = Depends(get_current_user),
@@ -96,18 +96,29 @@ def list_passages(
     query = db.query(Passage).filter(Passage.is_active.is_(True), _source_available())
     if category:
         query = query.filter(Passage.category == category)
-    if difficulty:
-        query = query.filter(Passage.difficulty == difficulty)
     if mood:
         query = query.filter(Passage.mood == mood)
+    difficulties = _parse_difficulties(difficulty)
+    if difficulties:
+        query = query.filter(Passage.difficulty.in_(difficulties))
     after = decode_cursor(cursor)
     if after is not None:
         query = query.filter(Passage.id > after)
     rows = query.order_by(Passage.id).limit(limit + 1).all()
     more = len(rows) > limit
     rows = rows[:limit]
+    uploaded_ids = set()
+    if rows:
+        uploaded_ids = set(db.query(Reading.passage_id).filter(
+            Reading.user_id == user.id,
+            Reading.passage_id.in_([row.id for row in rows]),
+            Reading.status.in_(("REVIEWING", "PUBLISHED")),
+            Reading.deleted_at.is_(None),
+        ).all())
+        uploaded_ids = {row[0] for row in uploaded_ids}
+    chars_per_sec = max(1, settings_svc.get_int(db, "reading_chars_per_sec", 3))
     return success({
-        "items": [_passage_payload(db, row) for row in rows],
+        "items": [_passage_payload(row, chars_per_sec, row.id in uploaded_ids) for row in rows],
         "meta": {"nextCursor": encode_cursor(rows[-1].id) if more and rows else None},
     })
 
@@ -200,12 +211,12 @@ def submit_reading(
     if count >= quota:
         retry = kst_next_day_start()
         raise ApiError("UPLOAD_DAILY_LIMIT", details={"retryAt": retry.isoformat()})
-    duplicate = db.query(Reading.id).filter(
+    duplicate_pending = db.query(Reading.id).filter(
         Reading.user_id == user.id, Reading.passage_id == passage.id,
-        Reading.status == "PUBLISHED", Reading.deleted_at.is_(None),
+        Reading.status == "REVIEWING", Reading.deleted_at.is_(None),
     ).first()
-    if duplicate:
-        raise ApiError("CONTENT_UNAVAILABLE", "이미 공개한 문장입니다.", status=409)
+    if duplicate_pending:
+        raise ApiError("CONTENT_UNAVAILABLE", "같은 문장은 검수 중이에요.", status=409)
 
     reading = Reading(
         user_id=user.id, passage_id=passage.id, audio_key=body.audioKey,
@@ -217,24 +228,29 @@ def submit_reading(
     db.commit()
     db.refresh(reading)
     response.status_code = 201
-    return success({
-        "id": str(reading.public_id), "passageId": passage.id,
-        "status": reading.status, "durationSec": reading.duration_sec,
-        "createdAt": reading.created_at.isoformat() if reading.created_at else None,
-    }, status_code=201)
+    return success(_reading_payload(reading, passage), status_code=201)
 
 
-def _reading_payload(reading: Reading, passage: Passage) -> dict:
-    return {
+def _reading_payload(reading: Reading, passage: Passage, db: Session | None = None,
+                     include_received_reactions: bool = False) -> dict:
+    payload = {
         "id": str(reading.public_id),
         "passageId": passage.id,
+        "passageTitle": passage.title,
         "passageText": passage.text,
+        "difficulty": passage.difficulty,
         "status": reading.status,
         "durationSec": reading.duration_sec,
         "rejectReasonCode": reading.reject_reason_code,
         "createdAt": reading.created_at.isoformat() if reading.created_at else None,
         "publishedAt": reading.published_at.isoformat() if reading.published_at else None,
     }
+    if include_received_reactions and db is not None:
+        payload["receivedReactions"] = [row[0] for row in db.query(Reaction.reaction_type).filter(
+            Reaction.target_type == "READING", Reaction.target_id == reading.id,
+            Reaction.user_id != reading.user_id,
+        ).order_by(Reaction.created_at.asc()).all()]
+    return payload
 
 
 def _reading_card(db: Session, reading: Reading, passage: Passage, user_id: int) -> dict:
@@ -245,7 +261,9 @@ def _reading_card(db: Session, reading: Reading, passage: Passage, user_id: int)
     return {
         "id": str(reading.public_id),
         "passageId": passage.id,
+        "passageTitle": passage.title,
         "passageText": passage.text,
+        "difficulty": passage.difficulty,
         "source": passage.source,
         "nickname": (author.nickname or "토독 사용자") if author else "탈퇴한 사용자",
         "avatarCode": author.avatar_code if author else None,
@@ -302,6 +320,7 @@ def _page_readings(db: Session, query, user_id: int, limit: int, cursor: str | N
 def get_reading_feed(
     category: str | None = None,
     mood: str | None = None,
+    difficulty: str | None = Query(default=None, description="쉼표로 구분한 난이도 코드"),
     cursor: str | None = None,
     limit: int = Query(default=20, ge=1, le=50),
     user: User = Depends(get_current_user),
@@ -321,6 +340,9 @@ def get_reading_feed(
         query = query.filter(Passage.category == category)
     if mood:
         query = query.filter(Passage.mood == mood)
+    difficulties = _parse_difficulties(difficulty)
+    if difficulties:
+        query = query.filter(Passage.difficulty.in_(difficulties))
     return success(_page_readings(db, query, user.id, clamp_limit(limit), cursor, True))
 
 
@@ -332,10 +354,16 @@ def get_passage_readings(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    reported = select(Report.id).where(
+        Report.reporter_id == user.id,
+        Report.target_type == "READING",
+        Report.target_id == Reading.id,
+    ).exists()
     query = db.query(Reading, Passage).join(Passage).filter(
         Reading.passage_id == id,
         Reading.status == "PUBLISHED", Reading.is_hidden.is_(False),
         Reading.deleted_at.is_(None), Passage.is_active.is_(True), _source_available(),
+        ~reported,
     )
     return success(_page_readings(db, query, user.id, clamp_limit(limit), cursor, False))
 
@@ -439,7 +467,7 @@ def get_my_reading(id: UUID, user: User = Depends(get_current_user), db: Session
     ).first()
     if row is None:
         raise ApiError("CONTENT_UNAVAILABLE", status=410)
-    return success(_reading_payload(*row))
+    return success(_reading_payload(*row, db=db, include_received_reactions=True))
 
 
 @router.post("/users/me/readings/{id}/withdraw")
@@ -454,6 +482,27 @@ def withdraw_reading(id: UUID, user: User = Depends(get_current_user), db: Sessi
     db.refresh(reading)
     passage = db.get(Passage, reading.passage_id)
     return success(_reading_payload(reading, passage))
+
+
+@router.post("/users/me/readings/{id}/republish")
+def republish_reading(id: UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    reading = db.query(Reading).filter(
+        Reading.public_id == id, Reading.user_id == user.id, Reading.deleted_at.is_(None)
+    ).with_for_update().first()
+    if reading is None:
+        raise ApiError("CONTENT_UNAVAILABLE", "낭독을 찾을 수 없습니다.", status=404)
+    # Moderation withdrawals set is_hidden; only the owner's voluntary withdrawal can be republished.
+    if reading.status != "WITHDRAWN" or reading.is_hidden:
+        raise ApiError("CONTENT_UNAVAILABLE", "자진 비공개한 낭독만 다시 공개할 수 있습니다.", status=409)
+    archive_previous_published_readings(db, reading)
+    reading.status = "PUBLISHED"
+    reading.is_hidden = False
+    reading.reject_reason_code = None
+    reading.published_at = datetime.now(timezone.utc)
+    notifications.enqueue_push(db, user.id, "READING_PUBLISHED", {"readingId": str(reading.public_id)})
+    db.commit()
+    db.refresh(reading)
+    return success(_reading_payload(reading, db.get(Passage, reading.passage_id)))
 
 
 @router.delete("/users/me/readings/{id}", status_code=204)

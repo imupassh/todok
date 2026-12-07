@@ -74,13 +74,13 @@ def run(path: str) -> None:
                 errors.append(f"[{i}] text가 {MAX_TEXT_LEN}자를 초과({len(text)}자)")
                 continue
             if not difficulty:
-                difficulty = passages_svc.difficulty_for(text, db)
+                difficulty = passages_svc.difficulty_for_text(text)
             existing = db.execute(
                 select(Passage).where(Passage.text == text)
             ).scalar_one_or_none()
             if existing is None:
                 db.add(Passage(
-                    text=text, category=category, title=title, difficulty=difficulty,
+                    text=text, category=category, title=title or text[:100], difficulty=difficulty,
                     mood=mood, source=source,
                     max_record_sec=passages_svc.compute_max_record_sec(db, text),
                     is_active=True,

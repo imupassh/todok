@@ -15,10 +15,13 @@ class Passage(Base):
 
     id = Column(BigInteger, primary_key=True)   # 정수 id 예외, BIGINT per ERD
     text = Column(String(500), nullable=False)
-    category = Column(String(20), nullable=False)        # QUOTE(명언)/POEM(시)/STORY(소설)
-    title = Column(String(255), nullable=True)           # 작품/출처 제목(선택)
-    difficulty = Column(String(20), nullable=True)       # EASY/NORMAL/HARD (글자수 기반 자동)
-    mood = Column(String(20), nullable=True)             # 분위기 축(선택)
+    title = Column(String(100), nullable=False)
+    category = Column(String(20), nullable=False)        # 명언/시/소설 등
+    mood = Column(String(20), nullable=True)             # 난이도/분위기 축
+    difficulty = Column(String(16), nullable=False, default="EASY")
+    difficulty_is_custom = Column(Boolean, nullable=False, default=False)
+    summary = Column(String(255), nullable=True)
+    cover_image_url = Column(String(2048), nullable=True)
     source = Column(String(255), nullable=True)           # 기존 문장 출처 확인 후 채움
     max_record_sec = Column(Integer, nullable=True)      # 글자수 기반 자동 계산(없으면 settings 기본값)
     is_active = Column(Boolean, nullable=False, default=True)

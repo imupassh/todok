@@ -1,5 +1,8 @@
 from datetime import datetime, time, timedelta, timezone
 from enum import Enum
+import re
+import os
+import secrets
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
@@ -12,7 +15,7 @@ from app.dependencies import get_current_user
 from app.core.timeutil import kst_day_start
 from app.models.consent import Consent, Policy
 from app.models.user import User
-from app.models import Letter, LetterRequest, Reading
+from app.models import Letter, LetterRequest, Notification, Reading
 from app.services.moderation import nickname_is_banned
 
 router = APIRouter(prefix="/api/v1", tags=["users"])
@@ -36,8 +39,30 @@ class ConsentBody(BaseModel):
 
 
 class ProfileBody(BaseModel):
-    nickname: str = Field(default=None, max_length=10)
-    avatarCode: str = Field(default=None, max_length=20)
+    nickname: str | None = None
+    avatarCode: str | None = None
+
+
+class InviteCodeBody(BaseModel):
+    inviteCode: str
+
+
+_NICKNAME_RE = re.compile(r"^[가-힣A-Za-z0-9]{2,10}$")
+_AVATAR_CODES = {"CREAM", "CORAL", "YELLOW", "GREEN", "GRAY"}
+
+
+def _valid_nickname(value: str) -> bool:
+    return bool(_NICKNAME_RE.fullmatch(value))
+
+
+def _valid_institution_invite_code(value: str) -> bool:
+    if not value or len(value) > 12:
+        return False
+    configured = [
+        item.strip() for item in os.getenv("INSTITUTION_INVITE_CODES", "").split(",")
+        if item.strip()
+    ]
+    return any(secrets.compare_digest(value, candidate) for candidate in configured)
 
 
 @router.get("/policies/{type}")
@@ -93,6 +118,20 @@ def save_consents(
     response.status_code = 204
 
 
+@router.post("/users/me/invite-code", status_code=204)
+def register_institution_invite_code(
+    body: InviteCodeBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not _valid_institution_invite_code(body.inviteCode):
+        raise ApiError("CONTENT_UNAVAILABLE", "초대 코드를 확인할 수 없습니다.", status=404)
+    if user.invite_code_registered_at is None:
+        user.invite_code_registered_at = datetime.now(timezone.utc)
+        db.commit()
+    return Response(status_code=204)
+
+
 @router.get("/nicknames/availability")
 def nickname_availability(
     nickname: str = Query(),
@@ -100,8 +139,8 @@ def nickname_availability(
     db: Session = Depends(get_db),
 ):
     normalized = nickname.strip()
-    if not normalized or len(normalized) > 10:
-        return success({"available": False, "reason": "BANNED"})
+    if not _valid_nickname(normalized):
+        return success({"available": False, "reason": "INVALID_FORMAT"})
     if nickname_is_banned(db, normalized):
         return success({"available": False, "reason": "BANNED"})
     exists = db.query(User.id).filter(func.lower(User.nickname) == normalized.lower()).first()
@@ -116,7 +155,9 @@ def update_profile(
 ):
     if "nickname" in body.model_fields_set:
         nickname = body.nickname.strip()
-        if not nickname or len(nickname) > 10 or nickname_is_banned(db, nickname):
+        if not _valid_nickname(nickname):
+            raise ApiError("INVALID_FORMAT", "닉네임은 한글·영문·숫자 2~10자로 입력해 주세요.", status=400)
+        if nickname_is_banned(db, nickname):
             raise ApiError("NICKNAME_BANNED", "사용할 수 없는 닉네임입니다.", status=409)
         duplicate = db.query(User.id).filter(func.lower(User.nickname) == nickname.lower(), User.id != user.id).first()
         if duplicate:
@@ -124,6 +165,8 @@ def update_profile(
         user.nickname = nickname
         user.profile_completed_at = user.profile_completed_at or datetime.now(timezone.utc)
     if "avatarCode" in body.model_fields_set:
+        if body.avatarCode is not None and body.avatarCode not in _AVATAR_CODES:
+            raise ApiError("INVALID_FORMAT", "지원하지 않는 avatarCode입니다.", status=400)
         user.avatar_code = body.avatarCode
     db.commit()
     db.refresh(user)
@@ -154,6 +197,9 @@ def _me_payload(db: Session, user: User) -> dict:
         )
         if next_request_at <= now:
             next_request_at = None
+    has_unread_notifications = db.query(Notification.id).filter(
+        Notification.user_id == user.id, Notification.is_read.is_(False)
+    ).first() is not None
     return {
         "id": str(user.public_id),
         "nickname": user.nickname,
@@ -164,6 +210,7 @@ def _me_payload(db: Session, user: User) -> dict:
         "remainingUploads": max(0, 5 - upload_count),
         "remainingLetters": max(0, 10 - letter_count),
         "nextRequestAvailableAt": next_request_at.isoformat() if next_request_at else None,
+        "hasUnreadNotifications": has_unread_notifications,
     }
 
 

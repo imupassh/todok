@@ -34,11 +34,13 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
 def _passage_dict(p: Passage) -> dict:
     return {
         "id": p.id,
+        "title": p.title,
         "text": p.text,
         "category": p.category,
-        "title": p.title,
-        "difficulty": p.difficulty,
         "mood": p.mood,
+        "difficulty": p.difficulty,
+        "summary": p.summary,
+        "coverImageUrl": p.cover_image_url,
         "source": p.source,
         "charCount": passages_svc.char_count(p.text),
         "maxRecordSec": p.max_record_sec,
@@ -73,12 +75,19 @@ def create_passage(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    if body.category not in passages_svc.PASSAGE_CATEGORIES:
+        raise AppError("INVALID_FORMAT", "category는 QUOTE, POEM, STORY 중 하나여야 해요", status=400)
+    if body.difficulty is not None and body.difficulty not in passages_svc.PASSAGE_DIFFICULTIES:
+        raise AppError("INVALID_FORMAT", "difficulty는 EASY, NORMAL, HARD 중 하나여야 해요", status=400)
     p = Passage(
+        title=(body.title or body.text[:100]).strip(),
         text=body.text,
         category=body.category,
-        title=(body.title.strip() or None) if body.title else None,
-        difficulty=body.difficulty or passages_svc.difficulty_for(body.text, db),
         mood=body.mood,
+        difficulty=body.difficulty or passages_svc.difficulty_for_text(body.text),
+        difficulty_is_custom=body.difficulty is not None,
+        summary=body.summary,
+        cover_image_url=body.cover_image_url,
         source=body.source.strip() or None if body.source is not None else None,
         max_record_sec=passages_svc.compute_max_record_sec(db, body.text),
         is_active=body.is_active,
@@ -96,15 +105,30 @@ def update_passage(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
+    if body.category not in passages_svc.PASSAGE_CATEGORIES:
+        raise AppError("INVALID_FORMAT", "category는 QUOTE, POEM, STORY 중 하나여야 해요", status=400)
+    if body.difficulty is not None and body.difficulty not in passages_svc.PASSAGE_DIFFICULTIES:
+        raise AppError("INVALID_FORMAT", "difficulty는 EASY, NORMAL, HARD 중 하나여야 해요", status=400)
     p = db.get(Passage, passage_id)
     if p is None:
         raise AppError("CONTENT_UNAVAILABLE", "문장을 찾을 수 없어요")
+    previous_text = p.text
     p.text = body.text
-    p.category = body.category
     if "title" in body.model_fields_set:
-        p.title = (body.title.strip() or None) if body.title else None
-    p.difficulty = body.difficulty or passages_svc.difficulty_for(body.text, db)
+        p.title = (body.title or body.text[:100]).strip()
+    elif p.title == previous_text[:100]:
+        p.title = body.text[:100]
+    p.category = body.category
     p.mood = body.mood
+    if "difficulty" in body.model_fields_set:
+        p.difficulty = body.difficulty or passages_svc.difficulty_for_text(body.text)
+        p.difficulty_is_custom = body.difficulty is not None
+    elif not p.difficulty_is_custom:
+        p.difficulty = passages_svc.difficulty_for_text(body.text)
+    if "summary" in body.model_fields_set:
+        p.summary = body.summary
+    if "cover_image_url" in body.model_fields_set:
+        p.cover_image_url = body.cover_image_url
     if "source" in body.model_fields_set:
         p.source = body.source.strip() or None if body.source is not None else None
     p.is_active = body.is_active

@@ -31,7 +31,7 @@ def run() -> None:
                 p.category = code
                 cat_fixed += 1
             if not p.difficulty:
-                p.difficulty = passages_svc.difficulty_for(p.text, db)
+                p.difficulty = passages_svc.difficulty_for_text(p.text)
                 diff_filled += 1
         db.commit()
         print(f"카테고리 코드화 {cat_fixed} · 난이도 보강 {diff_filled} · 전체 {len(rows)}")
