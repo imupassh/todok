@@ -129,7 +129,7 @@ def _read_text(path: str) -> str:
 def _pick(d: dict, candidates, override):
     if override and override in d:
         return override
-    lower = {k.lower(): k for k in d.keys()}
+    lower = {k.lower(): k for k in d.keys() if k}
     for c in candidates:
         if c.lower() in lower:
             return lower[c.lower()]
@@ -163,12 +163,14 @@ def load_koconovel(path, args):
 def load_kpoem(path, args):
     """CSV/TSV. 시 본문 열 + 시인/제목 열 자동탐지."""
     raw = _read_text(path)
-    sample = raw[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",\t;")
-    except csv.Error:
-        dialect = csv.excel_tab if "\t" in sample else csv.excel
-    reader = csv.DictReader(raw.splitlines(), dialect=dialect)
+    # 확장자로 구분자 결정(시 본문에 쉼표가 많아 Sniffer 오탐 방지). 여분 컬럼은 버림.
+    if path.lower().endswith(".tsv"):
+        delimiter = "\t"
+    elif path.lower().endswith(".csv"):
+        delimiter = ","
+    else:
+        delimiter = "\t" if "\t" in raw[:4096] else ","
+    reader = csv.DictReader(raw.splitlines(), delimiter=delimiter, restkey="_extra")
     tf = af = ttf = None
     for row in reader:
         tf = tf or _pick(row, ["text", "line", "verse", "poem", "sentence", "구절", "시", "원문"], args.text_field)
