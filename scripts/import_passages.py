@@ -35,7 +35,7 @@ from app.services import passages as passages_svc
 MAX_TEXT_LEN = 500
 
 # 기존 한글 카테고리 → 앱 계약 코드. 입력(category)과 DB 값 모두에 적용한다.
-CATEGORY_CODE = {"명언": "QUOTE", "시": "POEM", "소설": "STORY"}
+CATEGORY_CODE = {"명언": "QUOTE", "짧은 글": "QUOTE", "시": "POEM", "소설": "STORY"}
 
 
 def _to_code(category: str) -> str:

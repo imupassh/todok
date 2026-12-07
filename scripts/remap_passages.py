@@ -17,7 +17,7 @@ from app.database import SessionLocal
 from app.models import Passage
 from app.services import passages as passages_svc
 
-CATEGORY_CODE = {"명언": "QUOTE", "시": "POEM", "소설": "STORY"}
+CATEGORY_CODE = {"명언": "QUOTE", "짧은 글": "QUOTE", "시": "POEM", "소설": "STORY"}
 
 
 def run() -> None:
