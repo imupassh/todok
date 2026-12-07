@@ -36,6 +36,8 @@ def _passage_dict(p: Passage) -> dict:
         "id": p.id,
         "text": p.text,
         "category": p.category,
+        "title": p.title,
+        "difficulty": p.difficulty,
         "mood": p.mood,
         "source": p.source,
         "charCount": passages_svc.char_count(p.text),
@@ -74,6 +76,8 @@ def create_passage(
     p = Passage(
         text=body.text,
         category=body.category,
+        title=(body.title.strip() or None) if body.title else None,
+        difficulty=body.difficulty or passages_svc.difficulty_for(body.text, db),
         mood=body.mood,
         source=body.source.strip() or None if body.source is not None else None,
         max_record_sec=passages_svc.compute_max_record_sec(db, body.text),
@@ -97,6 +101,9 @@ def update_passage(
         raise AppError("CONTENT_UNAVAILABLE", "문장을 찾을 수 없어요")
     p.text = body.text
     p.category = body.category
+    if "title" in body.model_fields_set:
+        p.title = (body.title.strip() or None) if body.title else None
+    p.difficulty = body.difficulty or passages_svc.difficulty_for(body.text, db)
     p.mood = body.mood
     if "source" in body.model_fields_set:
         p.source = body.source.strip() or None if body.source is not None else None

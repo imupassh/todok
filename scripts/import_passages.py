@@ -5,9 +5,11 @@
     cat data/passages_dev.json | python scripts/import_passages.py -
 
 입력: JSON 배열. 각 원소는 아래 형태.
-    {"text": "...", "category": "시|소설|명언|...", "mood": "평온", "source": "출처"}
+    {"text": "...", "category": "QUOTE|POEM|STORY", "title": "제목", "difficulty": "EASY|NORMAL|HARD", "mood": "평온", "source": "출처"}
   - text: 필수. 낭독 본문(최대 500자, DB 컬럼 제약).
-  - category: 필수. 한글 토큰(기존 시드 컨벤션: 명언/시/소설/짧은 글 ...).
+  - category: 필수. 코드 토큰 QUOTE(명언)/POEM(시)/STORY(소설).
+  - title: 선택. 작품명/시인/저자 등 목록 카드 보조 정보. 없으면 null.
+  - difficulty: 선택. EASY/NORMAL/HARD. 없으면 글자수로 자동 산정.
   - mood: 선택. 한글 토큰(위로/평온/격려/희망/용기 ...). 없으면 null.
   - source: 권장. 출처/라이선스 표기(저작권 추적용). 비면 앱 노출에서 제외됨.
 
@@ -32,6 +34,13 @@ from app.services import passages as passages_svc
 
 MAX_TEXT_LEN = 500
 
+# 기존 한글 카테고리 → 앱 계약 코드. 입력(category)과 DB 값 모두에 적용한다.
+CATEGORY_CODE = {"명언": "QUOTE", "시": "POEM", "소설": "STORY"}
+
+
+def _to_code(category: str) -> str:
+    return CATEGORY_CODE.get(category, category)
+
 
 def _load(path: str) -> list[dict]:
     if path == "-":
@@ -48,40 +57,61 @@ def _load(path: str) -> list[dict]:
 def run(path: str) -> None:
     rows = _load(path)
     db = SessionLocal()
-    added = skipped = backfilled = 0
+    added = skipped = backfilled = updated = 0
     errors: list[str] = []
     try:
         for i, row in enumerate(rows):
             text = (row.get("text") or "").strip()
-            category = (row.get("category") or "").strip()
+            category = _to_code((row.get("category") or "").strip())
             mood = (row.get("mood") or None)
             source = (row.get("source") or None)
+            title = (row.get("title") or None)
+            difficulty = (row.get("difficulty") or None)
             if not text or not category:
                 errors.append(f"[{i}] text/category 필수 누락")
                 continue
             if len(text) > MAX_TEXT_LEN:
                 errors.append(f"[{i}] text가 {MAX_TEXT_LEN}자를 초과({len(text)}자)")
                 continue
+            if not difficulty:
+                difficulty = passages_svc.difficulty_for(text, db)
             existing = db.execute(
                 select(Passage).where(Passage.text == text)
             ).scalar_one_or_none()
             if existing is None:
                 db.add(Passage(
-                    text=text, category=category, mood=mood, source=source,
+                    text=text, category=category, title=title, difficulty=difficulty,
+                    mood=mood, source=source,
                     max_record_sec=passages_svc.compute_max_record_sec(db, text),
                     is_active=True,
                 ))
                 added += 1
-            elif not existing.source and source:
-                existing.source = source
-                backfilled += 1
             else:
-                skipped += 1
+                # 기존 행을 앱 계약에 맞게 보강(멱등): 카테고리 코드화, 난이도/제목 채우기
+                changed = False
+                code = _to_code(existing.category or "")
+                if code != existing.category:
+                    existing.category = code
+                    changed = True
+                if not existing.difficulty:
+                    existing.difficulty = difficulty
+                    changed = True
+                if not existing.title and title:
+                    existing.title = title
+                    changed = True
+                if not existing.source and source:
+                    existing.source = source
+                    backfilled += 1
+                    changed = True
+                if changed:
+                    updated += 1
+                else:
+                    skipped += 1
         db.commit()
     finally:
         pass
 
-    print(f"추가 {added} · 건너뜀 {skipped} · source 보강 {backfilled} · 오류 {len(errors)}")
+    print(f"추가 {added} · 보강(코드/난이도/제목) {updated} · 건너뜀 {skipped} · source 보강 {backfilled} · 오류 {len(errors)}")
     for e in errors:
         print("  -", e)
     print("=== 카테고리별 현황(is_active) ===")

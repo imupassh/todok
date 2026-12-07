@@ -38,10 +38,11 @@ SETTINGS = [
     ("passage_max_record_sec_cap", "300", "INT", "A-06 문장 최대 제한 시간 상한(초)"),
 ]
 
+# category 코드: QUOTE(명언)/POEM(시)/STORY(소설). difficulty는 글자수로 자동 산정.
 PASSAGES = [
-    ("천천히 걸어도 괜찮아요. 오늘의 한 걸음이 내일을 만듭니다.", "명언", "위로", "토독 개발용 창작 예문"),
-    ("마음이 복잡한 날에는 숨을 고르는 것만으로도 충분해요.", "짧은 글", "평온", "토독 개발용 창작 예문"),
-    ("누군가의 속도와 비교하지 않고 나의 리듬을 지켜도 괜찮습니다.", "짧은 글", "격려", "토독 개발용 창작 예문"),
+    ("천천히 걸어도 괜찮아요. 오늘의 한 걸음이 내일을 만듭니다.", "QUOTE", "위로", "토독 개발용 창작 예문"),
+    ("마음이 복잡한 날에는 숨을 고르는 것만으로도 충분해요.", "QUOTE", "평온", "토독 개발용 창작 예문"),
+    ("누군가의 속도와 비교하지 않고 나의 리듬을 지켜도 괜찮습니다.", "QUOTE", "격려", "토독 개발용 창작 예문"),
 ]
 
 # 임시 약관 시드 (PM이 실제 약관으로 /admin/policies/{type} 교체)
@@ -122,6 +123,7 @@ def run() -> None:
             if exists is None:
                 db.add(Passage(
                     text=ptext, category=category, mood=mood,
+                    difficulty=passages_svc.difficulty_for(ptext, db),
                     source=source,
                     max_record_sec=passages_svc.compute_max_record_sec(db, ptext),
                     is_active=True,

@@ -47,6 +47,9 @@ class PassageUpsert(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     text: str
     category: str
+    title: Optional[str] = Field(default=None, max_length=255)
+    # EASY/NORMAL/HARD. 미지정 시 글자수로 자동 산정.
+    difficulty: Optional[str] = None
     mood: Optional[str] = None
     # Optional additive field: keeps the existing admin contract compatible while
     # allowing the app's required passage provenance to be managed.

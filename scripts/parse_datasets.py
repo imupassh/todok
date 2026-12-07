@@ -1,6 +1,7 @@
 """외부 낭독 데이터셋 → passages JSON 변환기 (A-06, 개발자 2).
 
-import_passages.py 가 먹는 형식(배열 of {text, category, mood, source})으로 변환한다.
+import_passages.py 가 먹는 형식(배열 of {text, category, title, difficulty, mood, source})으로
+변환한다. category는 코드 토큰 QUOTE/POEM/STORY, difficulty는 글자수로 자동 산정한다.
 의존성 없음(표준 라이브러리만). 다운로드한 데이터셋은 '신뢰할 수 없는 입력'이므로
 반드시 격리 실행할 것:
 
@@ -35,7 +36,20 @@ import sys
 import unicodedata
 
 DB_TEXT_CAP = 500  # passages.text 컬럼 제약
-DEFAULT_MAX = {"시": 240, "소설": 450, "명언": 200}
+# category 코드별 권장 상한(앱 계약: QUOTE/POEM/STORY)
+DEFAULT_MAX = {"POEM": 240, "STORY": 450, "QUOTE": 200}
+# 난이도(공백 제외 글자수 기준) — 서버 passages.difficulty_for 와 동일 규칙
+DIFF_NORMAL_MIN = 60
+DIFF_HARD_MIN = 120
+
+
+def _char_count(t: str) -> int:
+    return len(t.replace(" ", "").replace("\n", ""))
+
+
+def _difficulty(t: str) -> str:
+    c = _char_count(t)
+    return "HARD" if c >= DIFF_HARD_MIN else ("NORMAL" if c >= DIFF_NORMAL_MIN else "EASY")
 
 _SENT_END = re.compile(r'(?<=[.!?…。」』”’])\s+')
 _WS = re.compile(r'[ \t]+')
@@ -86,7 +100,7 @@ def emit(records, args, category: str, default_source: str):
     prefix = args.source_prefix or default_source
     seen: set[str] = set()
     out: list[dict] = []
-    for text, extra_source in records:
+    for text, extra_source, title in records:
         text = clean(text)
         if not text:
             continue
@@ -98,8 +112,14 @@ def emit(records, args, category: str, default_source: str):
                 continue
             seen.add(piece)
             src = f"{prefix} · {extra_source}" if extra_source else prefix
-            rec = {"text": piece, "category": category, "source": src[:255]}
-            rec["mood"] = args.mood or None
+            rec = {
+                "text": piece,
+                "category": category,
+                "title": (clean(title)[:255] or None) if title else None,
+                "difficulty": _difficulty(piece),
+                "source": src[:255],
+                "mood": args.mood or None,
+            }
             out.append(rec)
             if args.limit and len(out) >= args.limit:
                 _write(out, args); return
@@ -136,28 +156,69 @@ def _pick(d: dict, candidates, override):
     return None
 
 
-def load_koconovel(path, args):
-    """JSONL 또는 JSON 배열. 각 레코드의 text를 소설 구절로."""
-    raw = _read_text(path)
-    docs = []
-    try:
-        data = json.loads(raw)
-        docs = data if isinstance(data, list) else [data]
-    except json.JSONDecodeError:
+def _koconovel_title_map(root: str) -> dict:
+    """KoCoNovel 루트(data/jsonl)의 ../../list_of_novels.csv 에서 ID→한글 제목 매핑."""
+    import os
+    mapping: dict[str, str] = {}
+    candidates = [
+        os.path.join(root, "..", "..", "list_of_novels.csv"),
+        os.path.join(root, "..", "list_of_novels.csv"),
+        os.path.join(root, "list_of_novels.csv"),
+    ]
+    for c in candidates:
+        if os.path.isfile(c):
+            with open(c, encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    key = _pick(row, ["ID", "id"], None)
+                    tt = _pick(row, ["Korean Title", "korean title", "제목"], None)
+                    if key and tt and row.get(key):
+                        mapping[str(row[key]).strip()] = str(row[tt]).strip()
+            break
+    return mapping
+
+
+def _iter_jsonl_docs(path: str):
+    """단일 JSON/JSONL 파일, 또는 하위에 text.jsonl 들을 품은 디렉터리를 순회."""
+    import os
+    files = []
+    if os.path.isdir(path):
+        for base, _dirs, names in os.walk(path):
+            for n in names:
+                if n == "text.jsonl" or (n.endswith(".jsonl") and "coref" not in n):
+                    files.append(os.path.join(base, n))
+        files.sort()
+    else:
+        files = [path]
+    for fp in files:
+        raw = _read_text(fp)
+        try:
+            data = json.loads(raw)
+            for d in (data if isinstance(data, list) else [data]):
+                yield d
+            continue
+        except json.JSONDecodeError:
+            pass
         for line in raw.splitlines():
             line = line.strip()
             if line:
-                docs.append(json.loads(line))
+                yield json.loads(line)
+
+
+def load_koconovel(path, args):
+    """text.jsonl 레코드({doc_id, text})를 소설 구절로. 디렉터리를 주면 전체를 순회한다.
+    doc_id 앞자리(작품 ID)를 list_of_novels.csv 로 한글 제목에 매핑한다."""
+    title_map = _koconovel_title_map(path)
     tf = None
-    for d in docs:
+    for d in _iter_jsonl_docs(path):
         if not isinstance(d, dict):
             continue
         tf = tf or _pick(d, ["text", "content", "body", "sentence"], args.text_field)
         if tf is None or tf not in d:
             continue
-        af = _pick(d, ["title", "작품", "author", "저자"], args.title_field)
-        extra = str(d.get(af)) if af else (str(d.get("doc_id")) if d.get("doc_id") else "")
-        yield str(d[tf]), extra
+        doc_id = str(d.get("doc_id") or "")
+        novel_id = doc_id.split("_")[0] if doc_id else ""
+        title = title_map.get(novel_id, "")
+        yield str(d[tf]), (title or doc_id), title
 
 
 def load_kpoem(path, args):
@@ -178,12 +239,9 @@ def load_kpoem(path, args):
         ttf = ttf or _pick(row, ["title", "제목", "작품"], args.title_field)
         if tf is None or not row.get(tf):
             continue
-        bits = []
-        if af and row.get(af):
-            bits.append(str(row[af]))
-        if ttf and row.get(ttf):
-            bits.append(f"「{row[ttf]}」")
-        yield str(row[tf]), " ".join(bits)
+        title = str(row[ttf]) if ttf and row.get(ttf) else ""
+        extra = str(row[af]) if af and row.get(af) else ""
+        yield str(row[tf]), extra, title
 
 
 def load_kadvice(path, args):
@@ -195,13 +253,15 @@ def load_kadvice(path, args):
     for d in data:
         if not isinstance(d, dict):
             if isinstance(d, str):
-                yield d, ""
+                yield d, "", ""
             continue
         tf = _pick(d, ["message", "content", "quote", "text", "명언", "글귀"], args.text_field)
         af = _pick(d, ["author", "authorProfile", "저자", "작가", "출처"], args.author_field)
         if tf is None or not d.get(tf):
             continue
-        yield str(d[tf]), (str(d.get(af)) if af and d.get(af) else "")
+        author = str(d[af]) if af and d.get(af) else ""
+        # 명언은 '저자'를 title로(목록 카드 보조 정보), source에도 동일 표기
+        yield str(d[tf]), author, author
 
 
 def _loads_loose(raw: str):
@@ -219,9 +279,9 @@ def _loads_loose(raw: str):
 
 
 LOADERS = {
-    "koconovel": (load_koconovel, "소설", "KoCoNovel (CC BY-SA 4.0)"),
-    "kpoem": (load_kpoem, "시", "KPoEM (위키문헌 공개 도메인 · 라이선스 확인요)"),
-    "kadvice": (load_kadvice, "명언", "kadvice (라이선스 확인요)"),
+    "koconovel": (load_koconovel, "STORY", "KoCoNovel (CC BY-SA 4.0)"),
+    "kpoem": (load_kpoem, "POEM", "KPoEM (위키문헌 공개 도메인 · 라이선스 확인요)"),
+    "kadvice": (load_kadvice, "QUOTE", "kadvice (라이선스 확인요)"),
 }
 
 

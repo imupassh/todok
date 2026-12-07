@@ -25,7 +25,8 @@ from app.services.storage import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["readings"])
-_CATEGORY_LABELS = {"ENCOURAGEMENT": "응원", "MINDFULNESS": "마음 돌봄"}
+_CATEGORY_LABELS = {"QUOTE": "명언", "POEM": "시", "STORY": "소설"}
+_DIFFICULTY_LABELS = {"EASY": "쉬움", "NORMAL": "보통", "HARD": "어려움"}
 _MOOD_LABELS = {"COURAGE": "용기", "HOPE": "희망", "CALM": "평온"}
 
 
@@ -46,6 +47,8 @@ def _passage_payload(db: Session, p: Passage) -> dict:
         "id": p.id,
         "text": p.text,
         "category": p.category,
+        "title": p.title,
+        "difficulty": p.difficulty or passages_svc.difficulty_for(p.text, db),
         "mood": p.mood,
         "source": p.source,
         "charCount": count,
@@ -59,11 +62,21 @@ def get_filters(user: User = Depends(get_current_user), db: Session = Depends(ge
     categories = db.query(Passage.category).filter(
         Passage.is_active.is_(True), _source_available()
     ).distinct().order_by(Passage.category).all()
+    difficulties_present = {
+        value for (value,) in db.query(Passage.difficulty).filter(
+            Passage.is_active.is_(True), _source_available(), Passage.difficulty.is_not(None)
+        ).distinct().all()
+    }
     moods = db.query(Passage.mood).filter(
         Passage.is_active.is_(True), _source_available(), Passage.mood.is_not(None)
     ).distinct().order_by(Passage.mood).all()
     return success({
         "categories": [{"code": value, "label": _CATEGORY_LABELS.get(value, value)} for (value,) in categories],
+        # 고정 순서(쉬움→보통→어려움)로, 실제 존재하는 난이도만 노출
+        "difficulties": [
+            {"code": code, "label": _DIFFICULTY_LABELS[code]}
+            for code in ("EASY", "NORMAL", "HARD") if code in difficulties_present
+        ],
         "moods": [{"code": value, "label": _MOOD_LABELS.get(value, value)} for (value,) in moods],
         "typeTags": [],
     })
@@ -72,6 +85,7 @@ def get_filters(user: User = Depends(get_current_user), db: Session = Depends(ge
 @router.get("/passages")
 def list_passages(
     category: str | None = None,
+    difficulty: str | None = None,
     mood: str | None = None,
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
@@ -81,6 +95,8 @@ def list_passages(
     query = db.query(Passage).filter(Passage.is_active.is_(True), _source_available())
     if category:
         query = query.filter(Passage.category == category)
+    if difficulty:
+        query = query.filter(Passage.difficulty == difficulty)
     if mood:
         query = query.filter(Passage.mood == mood)
     after = decode_cursor(cursor)
