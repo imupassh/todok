@@ -14,6 +14,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import NotificationSettings, Passage, PushToken, Reading, Reaction, Report, ReviewQueue, Sanction, SttJob, User
 from app.core.pagination import clamp_limit, decode_cursor, decode_feed_cursor, encode_cursor, encode_feed_cursor
+from app.core.timeutil import kst_day_start, kst_next_day_start
 from app.services import reference
 from app.services.sanctions import check_sanction
 from app.services.stt import register_stt_job
@@ -138,14 +139,13 @@ def create_reading_upload_url(
     except ValueError as exc:
         raise ApiError("CONTENT_UNAVAILABLE", str(exc), status=400) from exc
 
-    today = datetime.now(timezone.utc).date()
-    start = datetime.combine(today, time.min, tzinfo=timezone.utc)
+    start = kst_day_start()
     count = db.query(func.count(Reading.id)).filter(
         Reading.user_id == user.id, Reading.created_at >= start, Reading.deleted_at.is_(None)
     ).scalar() or 0
     quota = _setting_int(db, "daily_upload_limit", 5)
     if count >= quota:
-        retry = datetime.combine(today + timedelta(days=1), time.min, tzinfo=timezone.utc)
+        retry = kst_next_day_start()
         raise ApiError("UPLOAD_DAILY_LIMIT", details={"retryAt": retry.isoformat()})
 
     key = build_object_key("readings", user.id)
@@ -193,12 +193,12 @@ def submit_reading(
         raise ApiError("SERVER_ERROR", "음성 저장소를 확인할 수 없습니다.", status=503) from exc
 
     quota = _setting_int(db, "daily_upload_limit", 5)
-    today_start = datetime.combine(datetime.now(timezone.utc).date(), time.min, tzinfo=timezone.utc)
+    today_start = kst_day_start()
     count = db.query(func.count(Reading.id)).filter(
         Reading.user_id == user.id, Reading.created_at >= today_start, Reading.deleted_at.is_(None)
     ).scalar() or 0
     if count >= quota:
-        retry = datetime.combine(today_start.date() + timedelta(days=1), time.min, tzinfo=timezone.utc)
+        retry = kst_next_day_start()
         raise ApiError("UPLOAD_DAILY_LIMIT", details={"retryAt": retry.isoformat()})
     duplicate = db.query(Reading.id).filter(
         Reading.user_id == user.id, Reading.passage_id == passage.id,

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.core import responses
 from app.core.errors import AppError
 from app.core.pagination import clamp_limit, decode_cursor, encode_cursor, take_page
+from app.core.timeutil import kst_day_start, kst_next_day_start
 from app.core.security import get_current_user
 from app.database import get_db
 from app.models import (
@@ -133,7 +134,7 @@ def create_letter_upload_url(
         raise AppError("REQUEST_CLOSED")
 
     limit = settings_svc.get_int(db, "daily_letter_limit", 10)
-    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_of_day = kst_day_start()
     sent_today = db.execute(
         select(func.count(Letter.id)).where(
             Letter.sender_id == user.id,
@@ -141,7 +142,7 @@ def create_letter_upload_url(
         )
     ).scalar_one()
     if sent_today >= limit:
-        retry_at = start_of_day + timedelta(days=1)
+        retry_at = kst_next_day_start()
         raise AppError("LETTER_DAILY_LIMIT", details={"retryAt": retry_at.isoformat()})
 
     key = storage.build_object_key("letters", user.id)
@@ -230,7 +231,7 @@ def create_letter(
 
     # D-4 제출 시점 재확인 ② 하루 편지 보내기 한도
     daily_limit = settings_svc.get_int(db, "daily_letter_limit", 10)
-    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_of_day = kst_day_start()
     sent_today = db.execute(
         select(func.count(Letter.id)).where(
             Letter.sender_id == user.id,
@@ -238,7 +239,7 @@ def create_letter(
         )
     ).scalar_one()
     if sent_today >= daily_limit:
-        retry_at = start_of_day + timedelta(days=1)
+        retry_at = kst_next_day_start()
         raise AppError("LETTER_DAILY_LIMIT", details={"retryAt": retry_at.isoformat()})
 
     stamp = db.execute(
