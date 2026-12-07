@@ -68,9 +68,10 @@ EXAMPLES = [
 ]
 
 STAMPS = [
-    ("기본 우표", "stamps/default.png", 1),
-    ("별 우표", "stamps/star.png", 2),
-    ("하트 우표", "stamps/heart.png", 3),
+    # 이미지 키는 S3 IAM 허용 프리픽스(todok/*) 안에 둔다(그 밖이면 presigned GET이 403).
+    ("기본 우표", "todok/stamps/default.png", 1),
+    ("별 우표", "todok/stamps/star.png", 2),
+    ("하트 우표", "todok/stamps/heart.png", 3),
 ]
 
 USERS = [
