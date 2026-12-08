@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api import ApiError, success
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.core.timeutil import kst_day_start
 from app.models.consent import Consent, Policy
 from app.models.user import User
 from app.models import Letter, LetterRequest, Notification, Reading
@@ -178,7 +179,7 @@ def _me_payload(db: Session, user: User) -> dict:
     if created_at.tzinfo is None:
         created_at = created_at.replace(tzinfo=timezone.utc)
     joined_days = max(1, (now.date() - created_at.date()).days + 1)
-    today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
+    today_start = kst_day_start()
     upload_count = db.query(func.count(Reading.id)).filter(
         Reading.user_id == user.id, Reading.created_at >= today_start, Reading.deleted_at.is_(None)
     ).scalar() or 0

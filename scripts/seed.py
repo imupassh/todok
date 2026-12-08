@@ -38,6 +38,7 @@ SETTINGS = [
     ("passage_max_record_sec_cap", "300", "INT", "A-06 문장 최대 제한 시간 상한(초)"),
 ]
 
+# category 코드: QUOTE(명언)/POEM(시)/STORY(소설). difficulty는 글자수로 자동 산정.
 PASSAGES = [
     ("천천히 걸어도 괜찮아요. 오늘의 한 걸음이 내일을 만듭니다.", "QUOTE", "위로", "토독 개발용 창작 예문"),
     ("마음이 복잡한 날에는 숨을 고르는 것만으로도 충분해요.", "STORY", "평온", "토독 개발용 창작 예문"),
@@ -68,9 +69,10 @@ EXAMPLES = [
 ]
 
 STAMPS = [
-    ("기본 우표", "stamps/default.png", 1),
-    ("별 우표", "stamps/star.png", 2),
-    ("하트 우표", "stamps/heart.png", 3),
+    # 이미지 키는 S3 IAM 허용 프리픽스(todok/*) 안에 둔다(그 밖이면 presigned GET이 403).
+    ("기본 우표", "todok/stamps/default.png", 1),
+    ("별 우표", "todok/stamps/star.png", 2),
+    ("하트 우표", "todok/stamps/heart.png", 3),
 ]
 
 USERS = [
