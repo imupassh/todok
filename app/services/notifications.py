@@ -27,8 +27,8 @@ _SPEC: dict[str, tuple[str, str, str, Optional[str]]] = {
     "MAILBOX_FULL_WARNING": ("letter", "편지가 곧 사라져요", "읽지 않은 편지를 확인해 주세요.", None),
 }
 
-# D-17 mailbox warning is push-only; it must not appear in the durable in-app feed.
-_PUSH_ONLY = {"MAILBOX_FULL_WARNING"}
+# Q5-1: MAILBOX_FULL_WARNING 도 인앱 알림 목록에 저장(기본) + 푸시는 부가. (D-17 변경)
+_PUSH_ONLY: set[str] = set()
 
 
 def _target_id(payload: Optional[dict], key: Optional[str]) -> Optional[str]:
