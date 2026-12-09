@@ -220,6 +220,7 @@ def my_requests(
     stmt = (
         select(LetterRequest)
         .where(LetterRequest.requester_id == user.id)
+        .where(LetterRequest.deleted_at.is_(None))   # D-12: 0통 EXPIRED(소프트삭제)는 24h 뒤 목록에서 숨김(11/21 WF)
         .order_by(LetterRequest.id.desc())
         .limit(lim + 1)
     )

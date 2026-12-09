@@ -21,7 +21,7 @@ from app.services import passages as passages_svc
 
 SETTINGS = [
     ("daily_upload_limit", "5", "INT", "H-09 하루 낭독 업로드 횟수"),
-    ("daily_letter_limit", "10", "INT", "L-04 하루 편지 보내기 횟수"),
+    ("daily_letter_limit", "7", "INT", "L-04 하루 편지 보내기 횟수(11/21 WF)"),
     ("request_cooldown_hours", "24", "INT", "L-02 편지 요청 쿨다운"),
     ("letter_duration_sec", "30", "INT", "편지 녹음 최대 길이(초)"),
     ("unread_letter_max", "5", "INT", "L-07 안 읽은 편지 최대 수"),

@@ -16,11 +16,11 @@ REACTION_TYPES = [
 
 # code, label, severity (클수록 심각)
 REPORT_REASONS = [
-    {"code": "PERSONAL_INFO", "label": "개인정보·연락처 노출", "severity": 3},
-    {"code": "PHISHING", "label": "송금·금전 요구", "severity": 3},
-    {"code": "ABUSE", "label": "욕설·비방", "severity": 2},
-    {"code": "SEXUAL", "label": "성적·불쾌한 내용", "severity": 3},
-    {"code": "SPAM", "label": "광고·도배", "severity": 1},
+    {"code": "ABUSE", "label": "욕설·비하", "severity": 2},
+    {"code": "SEXUAL", "label": "성적인 내용", "severity": 3},
+    {"code": "PERSONAL_INFO", "label": "개인정보 노출", "severity": 3},
+    {"code": "PHISHING", "label": "사기·피싱 의심", "severity": 3},
+    {"code": "NOT_MATCHING", "label": "글과 다른 내용", "severity": 2},
     {"code": "ETC", "label": "기타", "severity": 1},
 ]
 
