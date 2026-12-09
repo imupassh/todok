@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Letter, LetterRequest, Mailbox
+from app.models import Letter, LetterBookmark, LetterRequest, Mailbox
 from app.services import notifications, settings as settings_svc
 
 
@@ -57,14 +57,25 @@ def deliver_letter(db: Session, letter: Letter) -> None:
         notifications.enqueue_push(db, recipient_id, "MAILBOX_FULL_WARNING", {"unread": unread_now})
 
     # 초과분(6번째 이상) → 가장 오래된 안 읽은 편지부터 소각해 max 유지
+    # Q6-2: 북마크(받은함)한 편지는 소각 대상에서 제외해 보호한다.
     if unread_now > unread_max:
         overflow = unread_now - unread_max
+        bookmarked = (
+            select(LetterBookmark.id)
+            .where(
+                LetterBookmark.user_id == recipient_id,
+                LetterBookmark.letter_id == Mailbox.letter_id,
+                LetterBookmark.direction == "RECEIVED",
+            )
+            .exists()
+        )
         oldest = db.execute(
             select(Mailbox)
             .where(
                 Mailbox.recipient_id == recipient_id,
                 Mailbox.status == "UNREAD",
                 Mailbox.deleted_at.is_(None),
+                ~bookmarked,
             )
             .order_by(Mailbox.created_at.asc(), Mailbox.id.asc())
             .limit(overflow)

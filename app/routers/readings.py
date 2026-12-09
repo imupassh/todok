@@ -410,6 +410,10 @@ def set_reading_reaction(
     if reaction is None:
         db.add(Reaction(user_id=user.id, target_type="READING", target_id=reading.id,
                         reaction_type=body.reactionType))
+        # Q5-2: 낭독 작성자에게 "응원이 도착했어요" 발송(최초 1회, 본인→본인 제외)
+        if reading.user_id != user.id:
+            notifications.enqueue_push(db, reading.user_id, "READING_REACTED",
+                                       {"readingId": str(reading.public_id)})
     else:
         reaction.reaction_type = body.reactionType
     db.commit()

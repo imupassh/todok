@@ -25,6 +25,7 @@ from app.routers import admin_reports as admin_reports_router
 from app.routers.auth import router as auth_router
 from app.routers.users import router as users_router
 from app.routers.readings import router as readings_router
+from app.routers import covers as covers_router
 from app.models import Setting
 
 logging.basicConfig(
@@ -43,6 +44,7 @@ register_error_handlers(app)
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(readings_router)
+app.include_router(covers_router.router)
 app.include_router(letter_requests_router.router)
 app.include_router(letters_router.router)
 app.include_router(moderation_router.router)
