@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api import ApiError, success
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.core.security import require_onboarded_user
 from app.models import Notification, NotificationSettings, Passage, PushToken, Reading, Reaction, Report, ReviewQueue, Sanction, SttJob, User
 from app.core.pagination import clamp_limit, decode_cursor, decode_feed_cursor, encode_cursor, encode_feed_cursor
 from app.core.timeutil import kst_day_start, kst_next_day_start
@@ -26,7 +27,11 @@ from app.services.storage import (
     validate_upload_metadata, verify_uploaded_audio,
 )
 
-router = APIRouter(prefix="/api/v1", tags=["readings"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["readings"],
+    dependencies=[Depends(require_onboarded_user)],  # 온보딩 전 토큰 차단
+)
 _MOOD_LABELS = {"COURAGE": "용기", "HOPE": "희망", "CALM": "평온"}
 
 

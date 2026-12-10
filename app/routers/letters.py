@@ -18,7 +18,7 @@ from app.core import responses
 from app.core.errors import AppError
 from app.core.pagination import clamp_limit, decode_cursor, encode_cursor, take_page
 from app.core.timeutil import kst_day_start, kst_next_day_start
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_onboarded_user
 from app.database import get_db
 from app.models import (
     Letter, LetterBookmark, LetterRequest, Mailbox, Reaction, Report, Stamp, User,
@@ -31,7 +31,11 @@ from app.services import voices as voices_svc
 from app.services.sanctions import check_sanction
 from app.services.storage import validate_audio_key, validate_upload_metadata
 
-router = APIRouter(prefix="/api/v1", tags=["letters"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["letters"],
+    dependencies=[Depends(require_onboarded_user)],  # 온보딩 전 토큰 차단
+)
 
 _IMAGE_TTL = 86400  # D-16: 우표 서명 주소 유효시간 24시간(앱을 오래 켜둬도 안 깨지게)
 _STREAM_BUFFER_SEC = 300  # 음성 길이 + 5분

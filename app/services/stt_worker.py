@@ -3,19 +3,59 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.models import Letter, Reading, SttJob
-from app.services import review_queue, storage
+from app.models import Letter, LetterRequest, Reading, SttJob
+from app.services import review_queue, settings as settings_svc, storage
 from app.services.moderation import scan_text
 from app.services.stt import MockSttProvider, PermanentSttError, get_provider
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 LOCK_TIMEOUT = timedelta(minutes=10)
+
+_NORMALIZE_RE = re.compile(r"[^0-9a-z가-힣]+")
+
+
+def _normalize_script(text: str) -> str:
+    """공백·문장부호·대소문자 차이를 무시하고 글자만 남긴다."""
+    return _NORMALIZE_RE.sub("", (text or "").lower())
+
+
+def _script_similarity(transcript: str, request_text: str) -> float:
+    a, b = _normalize_script(transcript), _normalize_script(request_text)
+    if not a or not b:
+        return 0.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
+def _annotate_letter_script_match(db: Session, letter: Letter, transcript: str, result: dict) -> None:
+    """답장 STT 결과를 연결된 요청글과 비교해 검수 항목에 일치 여부를 표시한다.
+
+    답장은 요청글을 그대로 읽는 방식이므로, 녹음 내용이 요청글과 다르면
+    운영자가 바로 알아볼 수 있게 scriptMatch/scriptMatchRatio를 남긴다.
+    letter_script_match_enforce=true면 임계값 미만일 때 자동 반려한다.
+    """
+    req = db.get(LetterRequest, letter.request_id) if letter.request_id else None
+    if req is None or not req.content:
+        return
+    ratio = _script_similarity(transcript, req.content)
+    threshold = settings_svc.get_float(db, "letter_script_match_min", 0.6)
+    matched = ratio >= threshold
+    result["scriptMatch"] = "MATCH" if matched else "MISMATCH"
+    result["scriptMatchRatio"] = round(ratio, 2)
+    if matched:
+        return
+    enforce = (settings_svc.get_value(db, "letter_script_match_enforce") or "false").lower() == "true"
+    if enforce:
+        letter.status = "REJECTED"
+        letter.reject_reason_code = "SCRIPT_MISMATCH"
+        result["autoRejected"] = True
 
 
 def _complete(db: Session, job: SttJob, transcript: str | None, mock: bool = False) -> None:
@@ -26,7 +66,10 @@ def _complete(db: Session, job: SttJob, transcript: str | None, mock: bool = Fal
         result = {"sttStatus": "MOCK" if mock else "DONE"}
         if transcript:
             result["textFilter"] = scan_text(db, transcript) or "CLEAR"
-        review_queue.enqueue(db, job.target_type, job.target_id, "VOICE", result)
+            if job.target_type == "LETTER":
+                _annotate_letter_script_match(db, target, transcript, result)
+        if not (job.target_type == "LETTER" and result.get("autoRejected")):
+            review_queue.enqueue(db, job.target_type, job.target_id, "VOICE", result)
     job.status = "DONE"
     job.error_code = None
     job.finished_at = datetime.now(timezone.utc)

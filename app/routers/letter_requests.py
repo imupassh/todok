@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.core import responses
 from app.core.pagination import clamp_limit, decode_cursor, encode_cursor, take_page
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_onboarded_user
 from app.database import get_db
 from app.models import Letter, LetterRequest, Report, RequestExample, User
 from app.schemas.letter_request import LetterRequestCheckBody, LetterRequestCreateBody
@@ -21,10 +21,14 @@ from app.services import moderation, review_queue, settings as settings_svc, not
 from app.services.sanctions import check_sanction
 from app.services.request_cooldown import request_cooldown_state
 
-router = APIRouter(prefix="/api/v1", tags=["letter-requests"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["letter-requests"],
+    dependencies=[Depends(require_onboarded_user)],  # 온보딩 전 토큰 차단
+)
 
 TITLE_MAX = 10
-CONTENT_MAX = 50
+CONTENT_MAX = 100  # 팀 결정(2026-12-11): 답장 녹음 예시문 수용 위해 50→100
 
 
 def _iso(dt: datetime | None) -> str | None:

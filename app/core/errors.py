@@ -34,6 +34,7 @@ ERROR_STATUS: dict[str, int] = {
     "CONTENT_UNAVAILABLE": 410,
     "ALREADY_REPORTED": 409,
     "FORBIDDEN": 403,
+    "ONBOARDING_REQUIRED": 403,
     # 운영자 전용 (openapi_admin_moderation v0.1)
     "ALREADY_DECIDED": 409,
     "DUPLICATE_VERSION": 409,
@@ -62,6 +63,7 @@ DEFAULT_MESSAGE: dict[str, str] = {
     "CONTENT_UNAVAILABLE": "더 이상 볼 수 없는 콘텐츠예요",
     "ALREADY_REPORTED": "이미 신고한 대상이에요",
     "FORBIDDEN": "권한이 없어요",
+    "ONBOARDING_REQUIRED": "약관 동의와 프로필 설정을 먼저 완료해 주세요",
     "ALREADY_DECIDED": "이미 처리된 항목이에요",
     "DUPLICATE_VERSION": "이미 있는 버전이에요",
 }

@@ -23,3 +23,13 @@ def get_int(db: Session, key: str, default: int) -> int:
         return int(v)
     except ValueError:
         return default
+
+
+def get_float(db: Session, key: str, default: float) -> float:
+    v = get_value(db, key)
+    if v is None:
+        return default
+    try:
+        return float(v)
+    except ValueError:
+        return default
