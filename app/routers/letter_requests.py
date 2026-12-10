@@ -17,7 +17,7 @@ from app.core.security import get_current_user
 from app.database import get_db
 from app.models import Letter, LetterRequest, Report, RequestExample, User
 from app.schemas.letter_request import LetterRequestCheckBody, LetterRequestCreateBody
-from app.services import moderation, review_queue, settings as settings_svc
+from app.services import moderation, review_queue, settings as settings_svc, notifications
 from app.services.sanctions import check_sanction
 from app.services.request_cooldown import request_cooldown_state
 
@@ -61,6 +61,17 @@ def _open_card(db: Session, lr: LetterRequest, closing_soon: bool) -> dict:
     }
 
 
+def _review_exempt_kakao_ids(db: Session) -> set[int]:
+    """시연 촬영용 계정: 설정값(쉼표 구분 kakao_id)으로 요청 검수·쿨다운 면제."""
+    raw = settings_svc.get_value(db, "review_exempt_kakao_ids")
+    ids: set[int] = set()
+    if raw:
+        for part in raw.replace(" ", "").split(","):
+            if part.isdigit():
+                ids.add(int(part))
+    return ids
+
+
 def _check_lengths(title: str, content: str) -> None:
     if len(title) > TITLE_MAX or len(content) > CONTENT_MAX:
         raise AppError("TEXT_TOO_LONG", details={"maxTitle": TITLE_MAX, "maxContent": CONTENT_MAX})
@@ -96,26 +107,46 @@ def create_request(
     _check_lengths(body.title, body.content)
     check_sanction(db, user)
 
+    # 시연 촬영용 면제 계정: 쿨다운·운영자 검수 모두 건너뛰고 즉시 공개(PUBLISHED).
+    exempt = user.kakao_id in _review_exempt_kakao_ids(db)
+
     # 검수 중에는 대기, 반려는 즉시 재요청, 공개 후에는 published_at 기준 쿨다운.
-    blocked, available_at = request_cooldown_state(db, user.id)
-    if blocked:
-        details = {"retryAt": available_at.isoformat()} if available_at is not None else None
-        message = "요청 검수가 끝난 뒤 다시 요청할 수 있어요" if available_at is None else None
-        raise AppError("REQUEST_COOLDOWN", message=message, details=details)
+    if not exempt:
+        blocked, available_at = request_cooldown_state(db, user.id)
+        if blocked:
+            details = {"retryAt": available_at.isoformat()} if available_at is not None else None
+            message = "요청 검수가 끝난 뒤 다시 요청할 수 있어요" if available_at is None else None
+            raise AppError("REQUEST_COOLDOWN", message=message, details=details)
 
     reason = moderation.scan_text(db, body.title, body.content)
     if reason is not None:
         raise AppError("TEXT_BLOCKED", details={"reasonType": reason})
 
-    lr = LetterRequest(
-        requester_id=user.id,
-        title=body.title,
-        content=body.content,
-        status="REVIEWING",
-    )
-    db.add(lr)
-    db.flush()
-    review_queue.enqueue(db, "REQUEST", lr.id, "TEXT")
+    if exempt:
+        now = datetime.now(timezone.utc)
+        ttl_h = settings_svc.get_int(db, "request_publish_ttl_hours", 24)
+        lr = LetterRequest(
+            requester_id=user.id,
+            title=body.title,
+            content=body.content,
+            status="PUBLISHED",
+            published_at=now,
+            expires_at=now + timedelta(hours=ttl_h),
+        )
+        db.add(lr)
+        db.flush()
+        notifications.enqueue_push(db, lr.requester_id, "REQUEST_PUBLISHED",
+                                   {"requestId": str(lr.public_id)})
+    else:
+        lr = LetterRequest(
+            requester_id=user.id,
+            title=body.title,
+            content=body.content,
+            status="REVIEWING",
+        )
+        db.add(lr)
+        db.flush()
+        review_queue.enqueue(db, "REQUEST", lr.id, "TEXT")
     db.commit()
     db.refresh(lr)
     return responses.ok(_my_request(lr))
