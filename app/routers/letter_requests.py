@@ -19,6 +19,7 @@ from app.models import Letter, LetterRequest, Report, RequestExample, User
 from app.schemas.letter_request import LetterRequestCheckBody, LetterRequestCreateBody
 from app.services import moderation, review_queue, settings as settings_svc
 from app.services.sanctions import check_sanction
+from app.services.request_cooldown import request_cooldown_state
 
 router = APIRouter(prefix="/api/v1", tags=["letter-requests"])
 
@@ -95,20 +96,12 @@ def create_request(
     _check_lengths(body.title, body.content)
     check_sanction(db, user)
 
-    # 24시간 1회 쿨다운
-    cooldown_h = settings_svc.get_int(db, "request_cooldown_hours", 24)
-    last = db.execute(
-        select(LetterRequest)
-        .where(LetterRequest.requester_id == user.id)
-        .order_by(LetterRequest.id.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-    # The checklist allows immediate retry after rejection.
-    if last is not None and last.status != "REJECTED" and last.created_at is not None:
-        now = datetime.now(timezone.utc)
-        retry_at = last.created_at + timedelta(hours=cooldown_h)
-        if now < retry_at:
-            raise AppError("REQUEST_COOLDOWN", details={"retryAt": retry_at.isoformat()})
+    # 검수 중에는 대기, 반려는 즉시 재요청, 공개 후에는 published_at 기준 쿨다운.
+    blocked, available_at = request_cooldown_state(db, user.id)
+    if blocked:
+        details = {"retryAt": available_at.isoformat()} if available_at is not None else None
+        message = "요청 검수가 끝난 뒤 다시 요청할 수 있어요" if available_at is None else None
+        raise AppError("REQUEST_COOLDOWN", message=message, details=details)
 
     reason = moderation.scan_text(db, body.title, body.content)
     if reason is not None:

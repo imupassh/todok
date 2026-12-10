@@ -47,6 +47,15 @@ def _stamp_url(db: Session, stamp_id: int) -> Optional[str]:
     return storage.presigned_get(s.image_key, _IMAGE_TTL) if s is not None else None
 
 
+def _stamp_payload(db: Session, stamp_id: int) -> dict:
+    """Expose the same public stamp ID returned by GET /stamps."""
+    stamp = db.get(Stamp, stamp_id)
+    return {
+        "stampId": str(stamp.public_id) if stamp is not None else None,
+        "stampImageUrl": storage.presigned_get(stamp.image_key, _IMAGE_TTL) if stamp is not None else None,
+    }
+
+
 def _nickname(db: Session, user_id: Optional[int]) -> Optional[str]:
     if user_id is None:
         return None
@@ -166,7 +175,7 @@ def _sent_letter(db: Session, letter: Letter, req: Optional[LetterRequest]) -> d
         "id": str(letter.public_id),
         "requestTitle": req.title if req is not None else "",
         "status": letter.status,
-        "stampImageUrl": _stamp_url(db, letter.stamp_id),
+        **_stamp_payload(db, letter.stamp_id),
         "reaction": reaction_row.reaction_type if reaction_row is not None else None,  # B-9
         "reactedAt": _iso(reaction_row.created_at) if reaction_row is not None else None,  # B-9
         "rejectReasonCode": letter.reject_reason_code,  # B-9 (status=REJECTED일 때)
@@ -290,7 +299,7 @@ def _mailbox_item(db: Session, m: Mailbox, letter: Letter, request_title: str) -
         "id": str(letter.public_id),
         "requestTitle": request_title,
         "senderNickname": _nickname(db, letter.sender_id),  # B-7
-        "stampImageUrl": _stamp_url(db, letter.stamp_id),
+        **_stamp_payload(db, letter.stamp_id),
         "isRead": m.status == "READ",
         "receivedAt": _iso(m.created_at),
         "openedAt": _iso(m.opened_at),                       # B-7
@@ -588,7 +597,7 @@ def _bookmark_item(db: Session, b: LetterBookmark, letter: Letter, req: Optional
         "id": str(letter.public_id),
         "direction": b.direction,
         "requestTitle": req.title if req is not None else "",
-        "stampImageUrl": _stamp_url(db, letter.stamp_id),
+        **_stamp_payload(db, letter.stamp_id),
         "bookmarkedAt": _iso(b.created_at),
         "receivedAt": _iso(received_at),      # B-10 정렬용
         "disappearsOnRemove": disappears,     # B-10
