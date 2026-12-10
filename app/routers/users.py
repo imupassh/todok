@@ -1,4 +1,4 @@
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timezone
 from enum import Enum
 import re
 import os
@@ -15,8 +15,10 @@ from app.dependencies import get_current_user
 from app.core.timeutil import kst_day_start
 from app.models.consent import Consent, Policy
 from app.models.user import User
-from app.models import Letter, LetterRequest, Notification, Reading
+from app.models import Letter, Notification, Reading
 from app.services.moderation import nickname_is_banned
+from app.services import settings as settings_svc
+from app.services.request_cooldown import request_cooldown_state
 
 router = APIRouter(prefix="/api/v1", tags=["users"])
 
@@ -184,19 +186,10 @@ def _me_payload(db: Session, user: User) -> dict:
         Reading.user_id == user.id, Reading.created_at >= today_start, Reading.deleted_at.is_(None)
     ).scalar() or 0
     letter_count = db.query(func.count(Letter.id)).filter(
-        Letter.sender_id == user.id, Letter.submitted_at >= today_start
+        Letter.sender_id == user.id, Letter.created_at >= today_start
     ).scalar() or 0
-    last_request = db.query(LetterRequest).filter(LetterRequest.requester_id == user.id).order_by(
-        LetterRequest.id.desc()
-    ).first()
-    next_request_at = None
-    if last_request and last_request.status != "REJECTED" and last_request.created_at:
-        from app.services.settings import get_int
-        next_request_at = last_request.created_at + timedelta(
-            hours=get_int(db, "request_cooldown_hours", 24)
-        )
-        if next_request_at <= now:
-            next_request_at = None
+    daily_letter_limit = settings_svc.get_int(db, "daily_letter_limit", 10)
+    _, next_request_at = request_cooldown_state(db, user.id, now)
     has_unread_notifications = db.query(Notification.id).filter(
         Notification.user_id == user.id, Notification.is_read.is_(False)
     ).first() is not None
@@ -208,7 +201,7 @@ def _me_payload(db: Session, user: User) -> dict:
         "profileCompleted": user.profile_completed_at is not None,
         "sanctionedUntil": user.upload_blocked_until.isoformat() if user.upload_blocked_until else None,
         "remainingUploads": max(0, 5 - upload_count),
-        "remainingLetters": max(0, 10 - letter_count),
+        "remainingLetters": max(0, daily_letter_limit - letter_count),
         "nextRequestAvailableAt": next_request_at.isoformat() if next_request_at else None,
         "hasUnreadNotifications": has_unread_notifications,
     }
