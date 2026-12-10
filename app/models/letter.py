@@ -44,7 +44,7 @@ class LetterRequest(Base):
     public_id = Column(UUID(as_uuid=True), unique=True, nullable=False, default=uuid.uuid4)
     requester_id = Column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
     title = Column(String(10), nullable=False)
-    content = Column(String(50), nullable=False)
+    content = Column(String(100), nullable=False)  # 2026-12-11 50→100(팀 결정)
     # REVIEWING / PUBLISHED / REJECTED / CLOSING / CLOSED / EXPIRED / COMPLETED(B-5)
     status = Column(String(16), nullable=False, default="REVIEWING", index=True)
     letter_count = Column(Integer, nullable=False, default=0)  # 전달 완료 답장 수(B-4 replyCount)
