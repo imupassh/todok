@@ -15,11 +15,15 @@ from sqlalchemy.orm import Session
 from app.core import responses
 from app.core.errors import AppError
 from app.core.pagination import clamp_limit, decode_cursor, encode_cursor, take_page
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_onboarded_user
 from app.database import get_db
 from app.models import Notification, User
 
-router = APIRouter(prefix="/api/v1", tags=["notifications"])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["notifications"],
+    dependencies=[Depends(require_onboarded_user)],  # 온보딩 전 토큰 차단
+)
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
